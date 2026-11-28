@@ -1,0 +1,9 @@
+data/evolution.db
+workspace/
+workspace_spec/
+safety_probe/
+.pytest_cache/
+__pycache__/
+*.pyc
+.venv/
+secret.txt
