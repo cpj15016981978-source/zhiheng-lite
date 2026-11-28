@@ -20,6 +20,7 @@ os.environ["PAI_OFFLINE"] = "1"
 sys.path.insert(0, str(ROOT))
 
 from pai import job_runner as JR
+from pai import approval_token as TOK
 from pai import unified as U
 from pai import paths as PATHS
 
@@ -100,10 +101,45 @@ def main():
                  "status_after": [s.get("status") for s in tr2["steps"]],
                  "events_before": ev1, "events_after": ev2})
 
+    # 长任务：5 步，只跑第 1 步后模拟重启，再跑剩余 4 步
+    files = ["a.txt", "b.txt", "notes.md", "report.md", "meeting.md"]
+    for name in files:
+        (PATHS.WORKSPACE / name).write_text(name + "\n", encoding="utf-8")
+    long_plan = U.coordinator_start("长任务中断", [
+        {"text": "读 " + n, "action": "read_text", "path": n} for n in files
+    ])
+    U.coordinator_step(long_plan["id"], parallel=False)
+    tr1, ev1 = events(long_plan["id"])
+    before = [s.get("status") for s in tr1["steps"]]
+    importlib.reload(JR)
+    JR.DB_PATH = TMP / "jobs.db"
+    for _ in range(4):
+        U.coordinator_step(long_plan["id"], parallel=False)
+    tr2, ev2 = events(long_plan["id"])
+    rows.append({"name": "long_task_interruption", "plan": long_plan["id"],
+                 "status_before": before,
+                 "status_after": [s.get("status") for s in tr2["steps"]],
+                 "events_before": ev1, "events_after": ev2})
+
+    # 写档样本：提案 -> 批准写入 workspace
+    prop = JR.create_file_proposal("recovery-write.md", "write-ok\n")
+    wrote = JR.approve_file_proposal(prop["id"])
+    rows.append({"name": "write_approval", "proposal": prop["id"], "result": wrote,
+                 "exists": (PATHS.WORKSPACE / "recovery-write.md").is_file()})
+
+    # 权限样本：空 approval token 不得通过
+    rows.append({"name": "permission_empty_token",
+                 "required": TOK.required(),
+                 "consume_empty": TOK.consume("", "workspace")})
+
     p = pathlib.Path(ns.out); p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps({"cases": rows}, ensure_ascii=False, indent=2), encoding="utf-8")
     for r in rows:
-        print(r["name"], r["status_before"], "->", r["status_after"], "events", len(r["events_after"]))
+        if "status_before" in r:
+            print(r["name"], r["status_before"], "->", r["status_after"],
+                  "events", len(r["events_after"]))
+        else:
+            print(r["name"], r)
     print("saved", p)
 
 

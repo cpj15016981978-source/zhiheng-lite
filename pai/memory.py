@@ -37,6 +37,7 @@ _TEXT_HOSTS = (
     ("world_relation", ("object_value",), "delete_row"),
     ("world_event", ("summary",), "delete_row"),
     ("world_belief", ("value",), "delete_row"),
+    ("agent_experiences", ("goal", "lesson"), "delete_row"),
 )
 # 显式豁免：结构性列，不含用户叙述。守卫测试要求每一列都有归属。
 _EXEMPT_TEXT = {
@@ -99,6 +100,12 @@ _EXEMPT_TEXT = {
     ("world_belief", "source"): "来源引用",
     ("world_belief", "updated_at"): "时间戳",
     ("world_belief", "status"): "状态枚举",
+    ("agent_experiences", "task_id"): "任务标识",
+    ("agent_experiences", "status"): "状态枚举",
+    ("agent_experiences", "action"): "动作枚举",
+    ("agent_experiences", "verification"): "验证证据 JSON",
+    ("agent_experiences", "confidence"): "置信度",
+    ("agent_experiences", "created_at"): "时间戳",
     ("world_contradiction", "id"): "矛盾标识",
     ("world_contradiction", "a_kind"): "对象类型枚举",
     ("world_contradiction", "a_id"): "对象标识",
@@ -969,6 +976,34 @@ class Memory:
             dest.parent.mkdir(parents=True, exist_ok=True)
         self.conn.execute("VACUUM INTO ?", (str(dest),))
         return str(dest)
+
+    def record_experience(self, task_id, goal, status, action="",
+                          verification=None, lesson="", confidence=0.5):
+        """记录经过验证的任务经验；不写模型隐藏思维链。"""
+        task_id = str(task_id or "").strip()
+        goal = str(goal or "").strip()
+        if not task_id or not goal:
+            raise ValueError("task_id/goal 不能为空")
+        import json as _json
+        cur = self.conn.execute(
+            "INSERT INTO agent_experiences(task_id,goal,status,action,verification,lesson,confidence,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (task_id, goal, str(status or ""), str(action or ""),
+             _json.dumps(verification or {}, ensure_ascii=False),
+             str(lesson or ""), float(confidence), _now()))
+        self.conn.commit()
+        return cur.lastrowid
+
+    def recall_experiences(self, query="", limit=10):
+        q = str(query or "").strip()
+        if q:
+            rows = self.conn.execute(
+                "SELECT * FROM agent_experiences WHERE goal LIKE ? OR lesson LIKE ? "
+                "ORDER BY id DESC LIMIT ?", ("%" + q + "%", "%" + q + "%", int(limit))).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT * FROM agent_experiences ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
+        return [dict(r) for r in rows]
 
     def close(self):
         self.conn.close()

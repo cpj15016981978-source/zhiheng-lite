@@ -35,6 +35,7 @@ class TrajectoryTest(unittest.TestCase):
         JR.finish(job["id"], "结果")
         tr = JR.trajectory(plan["id"])
         self.assertTrue(tr["ok"])
+        self.assertEqual(plan["id"], tr["contract"]["task_id"])
         step = tr["steps"][0]
         self.assertEqual("输入", step["input"]["prompt"])
         self.assertEqual("noop", step["input"]["action"])

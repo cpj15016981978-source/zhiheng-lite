@@ -127,6 +127,9 @@
   .brief-card { max-width: 820px; margin: 18px auto 0; padding: 12px 14px; border: 1px solid var(--line);
     border-radius: 10px; background: var(--panel); font-size: 13px; line-height: 1.7; white-space: pre-wrap; }
   .brief-card b { color: var(--accent); }
+  .approval-card { border:1px solid #8a5a2b; background:var(--panel); border-radius:10px; padding:10px 12px; margin:12px auto; max-width:820px; font-size:13px; }
+  .approval-card .row { display:flex; gap:8px; align-items:center; margin-top:8px; }
+  .approval-card button { border:1px solid var(--accent); background:transparent; color:var(--accent); border-radius:8px; padding:5px 9px; cursor:pointer; }
   .wrap { max-width: 860px; margin: 0 auto; padding: 26px 22px 120px; }
   .msg { display: flex; gap: 12px; margin: 20px 0; align-items: flex-start; }
   .msg.user { flex-direction: row-reverse; }
@@ -407,6 +410,7 @@
         </div>
       </div>
     </section>
+    <div id="approvalCard" class="approval-card" hidden></div>
 
     <div class="composer">
       <div class="quotebar" id="quoteBar" hidden>
@@ -2381,6 +2385,42 @@
     } catch (e) { $('#capOut').textContent = '列工具失败：' + e.message; }
   }
 
+  async function loadApprovals() {
+    const box = $('#approvalCard');
+    if (!box) return;
+    try {
+      const r = await fetch('/api/files/pending');
+      const d = await r.json();
+      const items = d.items || [];
+      if (!items.length) { box.hidden = true; box.innerHTML = ''; return; }
+      box.hidden = false;
+      box.innerHTML = '<b>待审批文件</b>' + items.slice(0,3).map(x =>
+        '<div class="approval-row" data-id="'+x.id+'"><div>'+escapeHtml(x.filename)+' <span class="muted">#'+x.id+'</span></div>' +
+        '<div class="row"><button data-ok="'+x.id+'">批准</button><button data-no="'+x.id+'">拒绝</button><span class="muted" data-state></span></div></div>').join('');
+      box.querySelectorAll('button[data-ok]').forEach(b => b.onclick = async () => {
+        const id = b.dataset.ok; const st = b.parentElement.querySelector('[data-state]');
+        if (st) st.textContent = '申请审批 token…';
+        const token = await approvalToken('workspace', '写入文件 #' + id);
+        if (!token) { if (st) st.textContent = 'token 申请失败'; return; }
+        if (st) st.textContent = '已提交，等待系统确认…';
+        const rr = await fetch('/api/files/approve', {method:'POST', headers:{'Content-Type':'application/json','X-DSH-Nonce': window.__DSH_NONCE__ || ''},
+          body: JSON.stringify({id:Number(id), approval_token:token, approval_bind:String(id)})});
+        const dd = await rr.json();
+        if (st) st.textContent = rr.ok ? '已批准' : (dd.error || '失败');
+        loadApprovals();
+      });
+      box.querySelectorAll('button[data-no]').forEach(b => b.onclick = async () => {
+        const id = b.dataset.no; const st = b.parentElement.querySelector('[data-state]');
+        const token = await approvalToken('workspace', '拒绝文件 #' + id);
+        if (!token) { if (st) st.textContent = 'token 申请失败'; return; }
+        if (st) st.textContent = '已提交，等待系统确认…';
+        await fetch('/api/files/reject', {method:'POST', headers:{'Content-Type':'application/json','X-DSH-Nonce': window.__DSH_NONCE__ || ''},
+          body: JSON.stringify({id:Number(id), approval_token:token, approval_bind:String(id)})});
+        loadApprovals();
+      });
+    } catch (e) { box.hidden = true; }
+  }
+
   async function approvalToken(kind, detail) {
     try {
       const r = await fetch('/api/approval/request', {method:'POST', headers:{'Content-Type':'application/json','X-DSH-Nonce': window.__DSH_NONCE__ || ''},
@@ -2881,6 +2921,7 @@
 
   renderAll();
   pullServer();
+  loadApprovals();
 })();
 </script>
 </body>

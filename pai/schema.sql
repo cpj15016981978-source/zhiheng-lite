@@ -203,3 +203,18 @@ CREATE TABLE IF NOT EXISTS memory_notebook (
   updated_at TEXT NOT NULL,
   data       TEXT NOT NULL DEFAULT '{}'
 );
+
+
+-- C02/Memory Engine: 任务经验表（非破坏性新增）
+CREATE TABLE IF NOT EXISTS agent_experiences (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id     TEXT NOT NULL,
+  goal        TEXT NOT NULL,
+  status      TEXT NOT NULL,
+  action      TEXT NOT NULL DEFAULT '',
+  verification TEXT NOT NULL DEFAULT '{}',
+  lesson      TEXT NOT NULL DEFAULT '',
+  confidence  REAL NOT NULL DEFAULT 0.5,
+  created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_experiences_created ON agent_experiences(created_at);

@@ -30,6 +30,16 @@ class SemanticMemoryTest(unittest.TestCase):
         self.assertFalse(any("合同" in t for t in texts), "无关的语义行不应混进来")
         self.assertEqual(0.15, out["semantic_min"])
 
+    def test_experience_record_and_recall(self):
+        eid = self.mem.record_experience("task_1", "修复审批", "succeeded",
+                                        action="read_text",
+                                        verification={"passed": True},
+                                        lesson="先验 token", confidence=0.8)
+        self.assertIsInstance(eid, int)
+        rows = self.mem.recall_experiences("审批")
+        self.assertEqual("task_1", rows[0]["task_id"])
+        self.assertIn("token", rows[0]["lesson"])
+
     def test_semantic_min_is_configurable(self):
         old = os.environ.get("PAI_SEMANTIC_MIN")
         os.environ["PAI_SEMANTIC_MIN"] = "0.8"

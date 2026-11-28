@@ -424,7 +424,9 @@ def trajectory(plan_id):
             "duration_ms": duration, "cost": cost,
             "events": ev,
         })
-    return {"ok": True, "plan": plan, "steps": steps, "events": all_events}
+    out = {"ok": True, "plan": plan, "steps": steps, "events": all_events}
+    out["contract"] = task_contract(plan_id)
+    return out
 
 
 _CONTRACT_STATUS = {"done": "succeeded", "failed": "failed", "expired": "failed",
