@@ -427,6 +427,84 @@ def trajectory(plan_id):
     return {"ok": True, "plan": plan, "steps": steps, "events": all_events}
 
 
+_CONTRACT_STATUS = {"done": "succeeded", "failed": "failed", "expired": "failed",
+                    "pending": "planned", "running": "running", "waiting": "waiting"}
+
+
+def _json_or_text(value):
+    try:
+        return json.loads(value or "")
+    except Exception:
+        return str(value or "")
+
+
+def step_contract(job_id):
+    """把一条 job 映射成统一 StepResult 契约。"""
+    j = get(job_id)
+    if not j:
+        raise KeyError(job_id)
+    ev = events(job_id)
+    verified = {}
+    metrics = {}
+    for e in ev:
+        if e.get("type") == "verified":
+            verified = e.get("payload") or {}
+        elif e.get("type") == "metrics":
+            metrics = e.get("payload") or {}
+    return {
+        "task_id": str(j.get("plan_id") or ""),
+        "step_id": str(j.get("id") or ""),
+        "status": _CONTRACT_STATUS.get(str(j.get("status")), str(j.get("status"))),
+        "action": str(j.get("action_type") or ""),
+        "result": _json_or_text(j.get("result")),
+        "error": str(j.get("error") or ""),
+        "verification": {"passed": bool(verified.get("ok")) if verified else None,
+                         "evidence": verified.get("checks") or []},
+        "approval": {"required": True, "approved": bool(j.get("approved")),
+                     "by": str(j.get("approved_by") or "")},
+        "duration_ms": int(metrics.get("duration_ms") or 0),
+        "cost": float(metrics.get("cost") or 0.0),
+    }
+
+
+def task_contract(plan_id):
+    """把 plan + jobs 映射成统一 AgentTask 契约。"""
+    plan = get_plan(plan_id)
+    if not plan:
+        raise KeyError(plan_id)
+    jobs = plan_jobs(plan_id)
+    return {
+        "task_id": str(plan["id"]),
+        "goal": str(plan.get("goal") or ""),
+        "status": str(plan.get("status") or ""),
+        "constraints": {"max_steps": len(jobs), "require_approval_for_high_risk": True},
+        "plan": [{"step_id": str(j.get("id")), "title": str(j.get("title") or ""),
+                  "action": str(j.get("action_type") or ""),
+                  "status": _CONTRACT_STATUS.get(str(j.get("status")), str(j.get("status")))}
+                 for j in jobs],
+        "memory_refs": [], "skill_refs": [],
+        "steps": [step_contract(j["id"]) for j in jobs],
+        "created_at": plan.get("created_at"), "updated_at": plan.get("updated_at"),
+    }
+
+
+def validate_contract(doc):
+    errors = []
+    for k in ("task_id", "goal", "status", "plan", "steps"):
+        if k not in doc:
+            errors.append("缺字段：%s" % k)
+    if not isinstance(doc.get("plan"), list):
+        errors.append("plan 必须是数组")
+    if not isinstance(doc.get("steps"), list):
+        errors.append("steps 必须是数组")
+    for s in doc.get("steps") or []:
+        for k in ("step_id", "status", "action", "verification", "approval"):
+            if k not in s:
+                errors.append("step 缺字段：%s" % k)
+                break
+    return {"ok": not errors, "errors": errors}
+
+
 def resume_plan(plan_id):
     """把失败步骤恢复为 pending，保留历史事件；不自动执行。"""
     n = 0

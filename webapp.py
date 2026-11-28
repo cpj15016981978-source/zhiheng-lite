@@ -652,7 +652,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"ok": True, "model": M10.active_provider(), "approval_mode": os.environ.get("PAI_APPROVAL_MODE", "ledger")})
         elif self.path.split("?", 1)[0] == "/api/coordinator/status":
             pid = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("id", [""])[0]
-            self._send(200, UNI.coordinator_status(str(pid)))
+            out = UNI.coordinator_status(str(pid))
+            if out.get("ok"):
+                out["contract"] = JR.task_contract(str(pid))
+            self._send(200, out)
         elif self.path == "/api/plans":
             out = []
             for p in JR.list_plans(20):

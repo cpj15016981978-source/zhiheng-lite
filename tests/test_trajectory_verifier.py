@@ -72,6 +72,19 @@ class TrajectoryTest(unittest.TestCase):
         self.assertEqual(7, out["usage"]["tokens"])
         rec.assert_called_once()
 
+    def test_task_contract_maps_plan_and_step(self):
+        os.environ["PAI_JOB_RUNNER"] = "on"
+        plan = JR.create_plan("契约测试", ["一步"])
+        job = JR.create("一步", plan_id=plan["id"])
+        JR.approve(job["id"], "Boss")
+        JR.start(job["id"])
+        JR.finish(job["id"], "ok")
+        doc = JR.task_contract(plan["id"])
+        self.assertEqual(plan["id"], doc["task_id"])
+        self.assertEqual("succeeded", doc["steps"][0]["status"])
+        self.assertTrue(doc["steps"][0]["approval"]["approved"])
+        self.assertTrue(JR.validate_contract(doc)["ok"])
+
     def test_coord_step_dict_resolves_path_and_verify(self):
         action, payload, title = U.coord_step(
             {"text": "读 a", "action": "read_text", "path": "a.txt",
