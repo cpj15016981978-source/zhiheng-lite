@@ -117,6 +117,11 @@
     border-radius: 999px; padding: 4px 8px; font-size: 11px; max-width: 210px;
     outline: none; cursor: pointer;
   }
+  .activity { display:flex; flex-direction:column; gap:6px; margin:8px 0 10px; }
+  .act { border:1px solid var(--line); border-radius:8px; padding:6px 9px; font-size:12px; }
+  .act b { color:var(--accent); margin-right:6px; }
+  .act.fail { border-color:#a3342a; color:#f2b8b2; }
+  .act .muted { color:var(--muted); }
   .reasoning {
     margin: 8px 0 10px; border: 1px solid #263a47; border-radius: 9px;
     background: #0b1720; color: var(--muted); font-size: 12px; overflow: hidden;
@@ -1015,6 +1020,22 @@
     save(); renderAll();
     syncMeta(s);
   }
+  function activityHtml(m) {
+    if (!m) return '';
+    const tr = m.trace || {};
+    const modes = (tr.reasoning && tr.reasoning.modes || []).join('、');
+    const review = tr.self_review || {};
+    const failed = m.error || (review.decision === 'refuse') || (review.refused === true);
+    const thought = m.reasoning ? '<details class="reasoning"><summary>思考过程</summary><div class="r-body">' + escapeHtml(m.reasoning) + '</div></details>' : '';
+    const tool = tr.tool_use && tr.tool_use.used ? ('工具：' + escapeHtml(tr.tool_use.tool || 'tool')) : (tr.code_route ? ('代码路由：' + escapeHtml(tr.code_route.model || '')) : '未调用外部工具');
+    const evidence = (tr.self_review && (tr.self_review.issues || []).length) ? ('自检问题：' + tr.self_review.issues.length) : '无未处理自检问题';
+    return '<div class="activity">' +
+      '<div class="act' + (failed ? ' fail' : '') + '"><b>想</b>' + (modes ? '模式：' + escapeHtml(modes) : '无独立模式') + thought + '</div>' +
+      '<div class="act"><b>做</b>' + tool + '</div>' +
+      '<div class="act' + (failed ? ' fail' : '') + '"><b>得</b>' + (failed ? '未完成' : '已生成') + ' · ' + evidence + '</div>' +
+      '</div>';
+  }
+
   function renderMessages() {
     const s = active();
     messagesEl.innerHTML = '';
@@ -1035,8 +1056,7 @@
         '<button class="msgquote" title="引用这条消息">引用</button>' +
         '<button class="msgcopy" title="复制这条消息">复制</button>' +
         '<div class="bubble">' +
-        (m.reasoning ? '<details class="reasoning"><summary>思考过程</summary><div class="r-body">' +
-          escapeHtml(m.reasoning) + '</div></details>' : '') +
+        activityHtml(m) +
         '<div class="content">' + md(m.content) + '</div></div></div>';
       row.querySelector('.msgcopy').onclick = () => copyMessage(m.content);
       row.querySelector('.msgquote').onclick = () => setQuote(m);
@@ -1541,6 +1561,7 @@
         });
         const d = await r.json();
         ai.content = d.response || d.error || '（没有返回）';
+        ai.trace = d.trace || null;
       } catch (e) {
         if (!ai.content) ai.content = '连接超时或失败：' + e.message;
       } finally {
@@ -1590,7 +1611,7 @@
           const tu = d.trace && d.trace.tool_use;
           const cur = active();
           const last = cur && cur.messages[cur.messages.length - 1];
-          if (tu && tu.used && last && last.role === 'ai') last.tool = tu.tool || 'tool';
+          if (last && last.role === 'ai') { last.tool = tu && tu.used ? (tu.tool || 'tool') : last.tool; last.trace = d.trace || last.trace; }
           streamFlush(); doneSeen = true; clearTimeout(hardTimer); finish();
           return;
         }
