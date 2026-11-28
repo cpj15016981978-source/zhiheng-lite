@@ -15,6 +15,16 @@ class Workspace:
         path.mkdir(parents=True, exist_ok=True)
         return path
 
+    def safe_path(self, task_id: str, relative: str) -> Path:
+        base = self.task_dir(task_id)
+        target = (base / relative).resolve()
+        if target != base and base not in target.parents:
+            raise PermissionError("Path escapes task workspace")
+        return target
+
+    def read(self, task_id: str, relative: str) -> str:
+        return self.safe_path(task_id, relative).read_text(encoding="utf-8")
+
     def safe_destination(self, task_id: str, relative: str) -> Path:
         base = self.task_dir(task_id)
         target = (base / relative).resolve()

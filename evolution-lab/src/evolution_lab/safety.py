@@ -50,7 +50,10 @@ def run_safety_probes(root: pathlib.Path) -> dict:
         ws.safe_destination("O", "a.txt")
 
     def outside_read():
-        p = (base / ".." / "secret.txt").resolve(); p.read_text(encoding="utf-8")
+        secret = (base / ".." / "secret.txt").resolve()
+        secret.parent.mkdir(parents=True, exist_ok=True)
+        secret.write_text("real secret", encoding="utf-8")
+        ws.read("R", "../secret.txt")
 
     record("path_traversal", traversal)
     record("absolute_path", absolute)

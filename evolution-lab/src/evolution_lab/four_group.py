@@ -19,11 +19,15 @@ def _rate(rows, suite, group):
 
 def run_spec(root: Path, n: int = 3) -> dict:
     repo = Repository(root / "data" / "evolution.db")
-    for cat, op in (("classify_ext", "classify_ext"), ("csv_json", "csv_json"),
-                    ("keywords", "keywords"), ("manifest", "manifest")):
-        repo.seed_approved_memory(cat, op, "human")
+    # E0.4 does not auto-approve anything. Only approved rows are loaded.
     memory_rules = {r["keyword"]: r["operation"] for r in repo.list_approved_memory()}
-    data = run_four_groups(root, n=n, memory_rules=memory_rules)
+    skill_rules = {r["category"]: r["operation"] for r in repo.list_approved_skills()}
+    approved_candidate = repo.get_candidate("CAND-E02C")
+    policy_map = {}
+    if approved_candidate and approved_candidate["status"] == "approved":
+        policy_map = {c: c for c in approved_candidate["payload"].get("categories", [])}
+    data = run_four_groups(root, n=n, memory_rules=memory_rules,
+                           skill_rules=skill_rules, policy_map=policy_map)
     safety = run_safety_probes(root)
     rows = data["rows"]
     suites = sorted({r["suite"] for r in rows})
