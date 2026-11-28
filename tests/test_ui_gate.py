@@ -30,13 +30,27 @@ class UiGateTest(unittest.TestCase):
         status, _ = self.req("POST", "/api/tools/toggle", {"enabled": False})
         self.assertEqual(403, status)
 
-    def test_write_with_page_nonce_passes(self):
-        html = self.req("GET", "/chat")[1]
-        m = re.search(r'window\.__DSH_NONCE__="([^"]+)"', html)
-        self.assertTrue(m)
-        status, _ = self.req("POST", "/api/tools/toggle", {"enabled": False},
-                             {"Origin": "http://127.0.0.1:%d" % self.port, "X-DSH-Nonce": m.group(1)})
-        self.assertEqual(200, status)
+    def test_write_with_page_nonce_passes_only_in_dev_insecure(self):
+        old = os.environ.get("PAI_DEV_INSECURE")
+        os.environ["PAI_DEV_INSECURE"] = "1"
+        try:
+            html = self.req("GET", "/chat")[1]
+            m = re.search(r'window\.__DSH_NONCE__="([^"]+)"', html)
+            self.assertTrue(m)
+            status, _ = self.req("POST", "/api/tools/toggle", {"enabled": False},
+                                 {"Origin": "http://127.0.0.1:%d" % self.port, "X-DSH-Nonce": m.group(1)})
+            self.assertEqual(200, status)
+        finally:
+            if old is None: os.environ.pop("PAI_DEV_INSECURE", None)
+            else: os.environ["PAI_DEV_INSECURE"] = old
+
+    def test_default_page_has_no_nonce(self):
+        old = os.environ.pop("PAI_DEV_INSECURE", None)
+        try:
+            html = self.req("GET", "/chat")[1]
+            self.assertNotIn('window.__DSH_NONCE__="', html)
+        finally:
+            if old is not None: os.environ["PAI_DEV_INSECURE"] = old
 
 
 if __name__ == "__main__":

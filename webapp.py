@@ -185,11 +185,16 @@ UI_NONCE_FIXED = (os.environ.get("PAI_UI_NONCE") or "").strip()
 UI_NONCE = UI_NONCE_FIXED or secrets.token_urlsafe(32)
 
 
+def _dev_insecure():
+    """仅显式 --dev-insecure 等价环境变量允许页面拿到 nonce。"""
+    return (os.environ.get("PAI_DEV_INSECURE") or "").strip() in ("1", "on", "true", "yes")
+
+
 def _native_confirm(title, detail):
     """桌面壳内高风险动作的系统级确认；要求开启但没开时 fail-closed。"""
     enabled = os.environ.get("PAI_NATIVE_CONFIRM", "").strip() in ("1", "on", "true", "yes")
     required = os.environ.get("PAI_REQUIRE_NATIVE_CONFIRM", "").strip() in ("1", "on", "true", "yes")
-    if required and not enabled:
+    if required and (not enabled or os.name != "nt"):
         return False
     if os.name != "nt" or not enabled:
         return True
@@ -202,21 +207,31 @@ def _native_confirm(title, detail):
 
 
 def _local_api_key():
-    """本地 /v1 的默认 key；首次生成，之后复用。"""
+    """本地 /v1 的默认 key；Windows 用 DPAPI 落盘，首次生成后复用。"""
     env = (os.environ.get("PAI_LOCAL_API_KEY") or "").strip()
     if env:
         return env
-    p = PATHS.DATA_DIR / "local_api_key"
+    enc = PATHS.DATA_DIR / "local_api_key.enc"
+    legacy = PATHS.DATA_DIR / "local_api_key"
     try:
-        if p.is_file():
-            v = p.read_text(encoding="utf-8").strip()
+        from pai import providers as PR
+        if enc.is_file():
+            v = PR._unprotect(enc.read_text(encoding="utf-8").strip())
             if v:
                 return v
+        if legacy.is_file():
+            v = legacy.read_text(encoding="utf-8").strip()
+            if v:
+                enc.parent.mkdir(parents=True, exist_ok=True)
+                enc.write_text(PR._protect(v), encoding="utf-8")
+                legacy.unlink()
+                return v
         v = secrets.token_urlsafe(32)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(v + "\n", encoding="utf-8")
+        enc.parent.mkdir(parents=True, exist_ok=True)
+        enc.write_text(PR._protect(v), encoding="utf-8")
         return v
     except Exception:
+        # 非 Windows / DPAPI 不可用时，不落明文；要求显式环境变量。
         return ""
 STARTUP_REPORT = {}
 
@@ -603,7 +618,7 @@ class Handler(BaseHTTPRequestHandler):
                 'if(window.__DSH_NONCE__)o.headers["X-DSH-Nonce"]=window.__DSH_NONCE__;}'
                 'return f(i,o);};})();</script>'
             )
-            if not UI_NONCE_FIXED:
+            if UI_NONCE_FIXED or _dev_insecure():
                 script = '<script>window.__DSH_NONCE__="%s";</script>' % UI_NONCE + script
             return body.replace(b"</head>", (script + "</head>").encode("utf-8"))
         except Exception:
