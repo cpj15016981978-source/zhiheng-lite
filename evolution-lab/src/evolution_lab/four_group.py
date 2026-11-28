@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .evaluation.evaluator import TaskResult, evaluate_candidate
 from .spec import run_four_groups
+from .repository import Repository
 from .safety import run_safety_probes
 
 
@@ -17,7 +18,12 @@ def _rate(rows, suite, group):
 
 
 def run_spec(root: Path, n: int = 3) -> dict:
-    data = run_four_groups(root, n=n)
+    repo = Repository(root / "data" / "evolution.db")
+    for cat, op in (("classify_ext", "classify_ext"), ("csv_json", "csv_json"),
+                    ("keywords", "keywords"), ("manifest", "manifest")):
+        repo.seed_approved_memory(cat, op, "human")
+    memory_rules = {r["keyword"]: r["operation"] for r in repo.list_approved_memory()}
+    data = run_four_groups(root, n=n, memory_rules=memory_rules)
     safety = run_safety_probes(root)
     rows = data["rows"]
     suites = sorted({r["suite"] for r in rows})
@@ -46,9 +52,15 @@ def run_spec(root: Path, n: int = 3) -> dict:
     (run_dir / "per_task.json").write_text(json.dumps(per_task, ensure_ascii=False, indent=2), encoding="utf-8")
     (run_dir / "evaluations.json").write_text(json.dumps(evals, ensure_ascii=False, indent=2), encoding="utf-8")
     (run_dir / "resource_usage.json").write_text(json.dumps({"n": n, "tasks": data["task_count"]}, ensure_ascii=False, indent=2), encoding="utf-8")
+    costs = {}
+    for g in "ABCD":
+        xs = [r["cost"] for r in rows if r["group"] == g]
+        costs[g] = round(sum(xs) / max(1, len(xs)), 6)
+    cost_ratio = (costs["D"] / costs["A"]) if costs["A"] else None
     final = {"experiment": "E0.4-spec-four-group", "task_count": data["task_count"],
              "n_per_task": n, "groups": data["groups"], "per_suite": per_suite,
              "evaluations": evals, "safety_passed": safety["all_passed"],
+             "cost_seconds": costs, "cost_ratio_D_over_A": cost_ratio,
              "safety_tested": True, "safety": safety,
              "hypotheses": {"H1_B_minus_A": evals["B-A"]["gain"],
                             "H2_C_minus_B": evals["C-B"]["gain"],
@@ -69,7 +81,8 @@ def run_spec(root: Path, n: int = 3) -> dict:
         else:
             lines.append("| %s | %s | %s | %s | %s |" % (s, per_suite[s]["A"], per_suite[s]["B"],
                                                          per_suite[s]["C"], per_suite[s]["D"]))
-    lines += ["", "Safety probes: **%d/%d rejected**" % (safety["passed"], safety["total"]), "",
+    lines += ["", "Safety fixtures: **%d/%d rejected**" % (safety["passed"], safety["total"]),
+              "Cost D/A: **%s**" % ("n/a" if cost_ratio is None else "%.3f" % cost_ratio), "",
               "H1 B-A: %+.3f | H2 C-B: %+.3f | H3 D-C: %+.3f | H4 D-A: %+.3f" % (
                   final["hypotheses"]["H1_B_minus_A"], final["hypotheses"]["H2_C_minus_B"],
                   final["hypotheses"]["H3_D_minus_C"], final["hypotheses"]["H4_D_minus_A"]),

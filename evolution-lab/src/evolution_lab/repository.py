@@ -9,6 +9,21 @@ class Repository:
     def connect(self):
         return connect(self.db_path)
 
+    def seed_approved_memory(self, keyword, operation, approver="human"):
+        import hashlib, json
+        sha = hashlib.sha256(json.dumps({"keyword": keyword, "operation": operation},
+                                         sort_keys=True).encode()).hexdigest()
+        with connect(self.db_path) as db:
+            old = db.execute("SELECT id FROM approved_memory WHERE keyword=? AND operation=?",
+                             (keyword, operation)).fetchone()
+            if not old:
+                db.execute("INSERT INTO approved_memory(keyword,operation,approver,sha256) VALUES(?,?,?,?)",
+                           (keyword, operation, approver, sha))
+
+    def list_approved_memory(self):
+        with connect(self.db_path) as db:
+            return [dict(r) for r in db.execute("SELECT * FROM approved_memory ORDER BY id")]
+
     def create_candidate(self, payload):
         import json
         cid = payload["candidate_id"]; sha = payload["sha256"]

@@ -97,3 +97,10 @@ Warning: the candidate policy is predefined (`classify` by category), not learne
 Result: H1=0, H2=+0.714, H3=0, H4=+0.714; safety probes 10/10.
 This is deterministic harness, C=D, and must not be reported as learned H3/H4.
 Approval remains pending.
+
+
+## Latest spec rerun
+
+`run-spec --n 3` after adding approved_memory, separate C/D policies, safety fixtures, and timing cost.
+Numbers: H1 +0.286, H2 +0.286, H3 +0.143, H4 +0.714, cost D/A 0.887, safety 10/10.
+Still deterministic; approval pending; do not report as learned H1/H3.

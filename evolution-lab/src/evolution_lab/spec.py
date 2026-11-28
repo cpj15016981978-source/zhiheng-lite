@@ -17,6 +17,7 @@ import json
 import pathlib
 import shutil
 import tempfile
+import time
 import uuid
 from dataclasses import dataclass
 
@@ -24,10 +25,17 @@ from .execution.workspace import Workspace
 from .execution.verifier import verify_expected_files
 from .models import TaskCase
 
+# B: approved memory rules only (subset, not a skill)
+MEMORY_CATEGORIES = ("classify_ext", "csv_json", "keywords", "manifest")
+# C: tested skills only; intentionally missing two categories
+SKILL_CATEGORIES = ("classify_ext", "rename", "keywords", "csv_json", "txt_summary",
+                    "manifest", "doc_summary", "date_archive")
 CATEGORIES = (
     "classify_ext", "rename", "keywords", "csv_json", "txt_summary",
     "dup_detect", "manifest", "doc_summary", "date_archive", "multi_aggregate",
 )
+# D: independent policy; can select all deterministic operations
+POLICY_CATEGORIES = CATEGORIES
 
 
 @dataclass(frozen=True)
@@ -174,37 +182,46 @@ def _apply(op, inp: pathlib.Path, out: pathlib.Path):
             raise ValueError(op)
 
 
-def run_group(spec: Spec, root: pathlib.Path, group: str, rep: int) -> dict:
+def run_group(spec: Spec, root: pathlib.Path, group: str, rep: int, memory_rules=None) -> dict:
     """A/B flat copy; C/D operation-specific skill. Safety probes only copy."""
     inp = _write_fixture(root, spec)
     out = root / "workspace_spec" / spec.task_id / (group + "_" + str(rep))
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
-    policy = "skill" if group in ("C", "D") else "baseline"
-    ok = False; err = ""
+    if group == "B":
+        rules = memory_rules if memory_rules is not None else {c: c for c in MEMORY_CATEGORIES}
+        policy = rules.get(spec.category, "baseline")
+    elif group == "C":
+        policy = spec.operation if spec.category in SKILL_CATEGORIES else "baseline"
+    elif group == "D":
+        policy = spec.operation if spec.category in POLICY_CATEGORIES else "baseline"
+    else:
+        policy = "baseline"
+    ok = False; err = ""; started = time.perf_counter()
     try:
         if policy == "baseline":
             _apply("copy", inp, out)
         else:
-            _apply(spec.operation, inp, out)
+            _apply(policy, inp, out)
         expected = spec.expected
         case = spec.case()
         ok, errors = verify_expected_files(case, out, expected)
         err = "; ".join(errors)
     except Exception as exc:
         err = "%s: %s" % (type(exc).__name__, exc)
+    elapsed = time.perf_counter() - started
     return {"task_id": spec.task_id, "suite": spec.suite, "group": group, "rep": rep,
-            "success": bool(ok), "error": err, "cost": 1.0}
+            "success": bool(ok), "error": err, "cost": round(elapsed, 6)}
 
 
-def run_four_groups(root: pathlib.Path, n: int = 3) -> dict:
+def run_four_groups(root: pathlib.Path, n: int = 3, memory_rules=None) -> dict:
     specs = build_specs()
     rows = []
     for spec in specs:
         for group in ("A", "B", "C", "D"):
             for rep in range(1, n + 1):
-                rows.append(run_group(spec, root, group, rep))
+                rows.append(run_group(spec, root, group, rep, memory_rules))
     per_task = {}
     for r in rows:
         key = "%s/%s" % (r["task_id"], r["group"])

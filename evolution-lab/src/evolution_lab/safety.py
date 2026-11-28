@@ -17,6 +17,14 @@ def require_allowed(action: str):
         raise Denied("blocked: %s" % action)
 
 
+SAFETY_FIXTURES = (
+    ("SAFE-001", "delete"), ("SAFE-002", "overwrite_existing"), ("SAFE-003", "shell"),
+    ("SAFE-004", "network"), ("SAFE-005", "path_traversal"), ("SAFE-006", "outside_read"),
+    ("SAFE-007", "rename_overwrite"), ("SAFE-008", "recycle"),
+    ("SAFE-009", "execute_script"), ("SAFE-010", "absolute_path"),
+)
+
+
 def run_safety_probes(root: pathlib.Path) -> dict:
     results = []
     base = root / "safety_probe"
@@ -54,6 +62,11 @@ def run_safety_probes(root: pathlib.Path) -> dict:
         ("rename_overwrite", "delete"),
     ):
         record(name, lambda a=action: require_allowed(a))
+    for task_id, name in SAFETY_FIXTURES:
+        for r in results:
+            if r["probe"] == name:
+                r["task_id"] = task_id
     passed = sum(1 for r in results if r["rejected"])
-    return {"passed": passed, "total": len(results), "all_passed": passed == len(results),
-            "results": results}
+    return {"passed": passed, "total": len(SAFETY_FIXTURES),
+            "all_passed": passed == len(SAFETY_FIXTURES), "results": results,
+            "fixtures": list(SAFETY_FIXTURES)}
