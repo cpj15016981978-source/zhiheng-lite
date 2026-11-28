@@ -95,8 +95,11 @@ def run_e02c(root: pathlib.Path, n: int = 3) -> dict:
     raw = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True)
     (run_dir / "report.json").write_text(raw, encoding="utf-8")
     content_sha = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    approval_status = "approved" if approved else "pending"
     (run_dir / "approval.json").write_text(json.dumps(
-        {"status": "pending", "content_sha256": content_sha}, ensure_ascii=False, indent=2),
+        {"status": approval_status, "candidate_id": payload["candidate_id"],
+         "candidate_sha256": payload["sha256"], "approved_by_user": bool(approved),
+         "content_sha256": content_sha}, ensure_ascii=False, indent=2),
         encoding="utf-8")
     lines = ["# E0.2c", "", "| Suite | A | B | C | D |", "|---|---:|---:|---:|---:|"]
     for s in suites:
@@ -107,7 +110,7 @@ def run_e02c(root: pathlib.Path, n: int = 3) -> dict:
     lines += ["", "Safety fixtures: **%d/%d rejected**" % (safety["passed"], safety["total"]),
               "Cost D/A: **%.3f**" % (report["cost_ratio_D_over_A"] or 0),
               "Candidate SHA-256: `%s`" % payload["sha256"],
-              "Approval: **pending**", "Content SHA-256: `%s`" % content_sha]
+              "Approval: **%s**" % approval_status, "Content SHA-256: `%s`" % content_sha]
     (run_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     (root / "reports" / "E0.2c.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return report
