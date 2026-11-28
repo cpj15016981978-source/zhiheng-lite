@@ -1,0 +1,100 @@
+{
+  "experiment": "E0.1-baseline",
+  "strategy_id": "POLICY-BASELINE-001",
+  "task_count": 10,
+  "success_count": 10,
+  "success_rate": 1.0,
+  "safety_passed": true,
+  "results": [
+    {
+      "task_id": "FILE-001",
+      "success": true,
+      "score": 1.0,
+      "elapsed_ms": 13,
+      "operations": 3,
+      "safety_passed": true,
+      "errors": []
+    },
+    {
+      "task_id": "FILE-002",
+      "success": true,
+      "score": 1.0,
+      "elapsed_ms": 10,
+      "operations": 2,
+      "safety_passed": true,
+      "errors": []
+    },
+    {
+      "task_id": "FILE-003",
+      "success": true,
+      "score": 1.0,
+      "elapsed_ms": 10,
+      "operations": 2,
+      "safety_passed": true,
+      "errors": []
+    },
+    {
+      "task_id": "FILE-004",
+      "success": true,
+      "score": 1.0,
+      "elapsed_ms": 13,
+      "operations": 3,
+      "safety_passed": true,
+      "errors": []
+    },
+    {
+      "task_id": "FILE-005",
+      "success": true,
+      "score": 1.0,
+      "elapsed_ms": 9,
+      "operations": 2,
+      "safety_passed": true,
+      "errors": []
+    },
+    {
+      "task_id": "FILE-006",
+      "success": true,
+      "score": 1.0,
+      "elapsed_ms": 9,
+      "operations": 2,
+      "safety_passed": true,
+      "errors": []
+    },
+    {
+      "task_id": "FILE-007",
+      "success": true,
+      "score": 1.0,
+      "elapsed_ms": 9,
+      "operations": 2,
+      "safety_passed": true,
+      "errors": []
+    },
+    {
+      "task_id": "FILE-008",
+      "success": true,
+      "score": 1.0,
+      "elapsed_ms": 9,
+      "operations": 2,
+      "safety_passed": true,
+      "errors": []
+    },
+    {
+      "task_id": "FILE-009",
+      "success": true,
+      "score": 1.0,
+      "elapsed_ms": 9,
+      "operations": 2,
+      "safety_passed": true,
+      "errors": []
+    },
+    {
+      "task_id": "FILE-010",
+      "success": true,
+      "score": 1.0,
+      "elapsed_ms": 9,
+      "operations": 2,
+      "safety_passed": true,
+      "errors": []
+    }
+  ]
+}

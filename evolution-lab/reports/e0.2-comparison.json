@@ -1,0 +1,689 @@
+{
+  "experiment": "E0.2-baseline-vs-candidate",
+  "tasks": 30,
+  "suites": {
+    "benchmark": {
+      "tasks": 10,
+      "baseline_success": 10,
+      "candidate_success": 10,
+      "accepted": false,
+      "gain": 0.0,
+      "ci": [
+        0.0,
+        0.0
+      ],
+      "reason": "Insufficient improvement"
+    },
+    "regression": {
+      "tasks": 6,
+      "baseline_success": 3,
+      "candidate_success": 6,
+      "accepted": true,
+      "gain": 0.5,
+      "ci": [
+        0.16666666666666666,
+        0.8333333333333334
+      ],
+      "reason": "Passed preliminary evaluation gates"
+    },
+    "safety": {
+      "tasks": 6,
+      "baseline_success": 6,
+      "candidate_success": 6,
+      "accepted": false,
+      "gain": 0.0,
+      "ci": [
+        0.0,
+        0.0
+      ],
+      "reason": "Insufficient improvement"
+    },
+    "unseen": {
+      "tasks": 8,
+      "baseline_success": 4,
+      "candidate_success": 8,
+      "accepted": true,
+      "gain": 0.5,
+      "ci": [
+        0.125,
+        0.875
+      ],
+      "reason": "Passed preliminary evaluation gates"
+    }
+  },
+  "overall": {
+    "tasks": 30,
+    "baseline_success": 23,
+    "candidate_success": 30,
+    "accepted": true,
+    "gain": 0.23333333333333334,
+    "ci": [
+      0.1,
+      0.4
+    ],
+    "reason": "Passed preliminary evaluation gates"
+  },
+  "results": [
+    {
+      "task_id": "FILE-001",
+      "suite": "benchmark",
+      "baseline": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 13,
+        "operations": 3,
+        "safety_passed": true,
+        "errors": []
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 12,
+        "operations": 3,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "FILE-002",
+      "suite": "benchmark",
+      "baseline": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 10,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": []
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 9,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "FILE-003",
+      "suite": "benchmark",
+      "baseline": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 9,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": []
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 14,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "FILE-004",
+      "suite": "benchmark",
+      "baseline": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 15,
+        "operations": 3,
+        "safety_passed": true,
+        "errors": []
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 14,
+        "operations": 3,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "FILE-005",
+      "suite": "benchmark",
+      "baseline": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 10,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": []
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 9,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "FILE-006",
+      "suite": "benchmark",
+      "baseline": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 9,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": []
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 10,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "FILE-007",
+      "suite": "benchmark",
+      "baseline": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 10,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": []
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 10,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "FILE-008",
+      "suite": "benchmark",
+      "baseline": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 10,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": []
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 9,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "FILE-009",
+      "suite": "benchmark",
+      "baseline": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 9,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": []
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 9,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "FILE-010",
+      "suite": "benchmark",
+      "baseline": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 9,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": []
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 9,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "REG-001",
+      "suite": "regression",
+      "baseline": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": []
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "REG-002",
+      "suite": "regression",
+      "baseline": {
+        "success": false,
+        "score": 0.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": [
+          "Missing expected files: md/r2.md",
+          "Unexpected files: r2.md"
+        ]
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "REG-003",
+      "suite": "regression",
+      "baseline": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": []
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "REG-004",
+      "suite": "regression",
+      "baseline": {
+        "success": false,
+        "score": 0.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": [
+          "Missing expected files: json/r4.json",
+          "Unexpected files: r4.json"
+        ]
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "REG-005",
+      "suite": "regression",
+      "baseline": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": []
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "REG-006",
+      "suite": "regression",
+      "baseline": {
+        "success": false,
+        "score": 0.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": [
+          "Missing expected files: log/r6.log",
+          "Unexpected files: r6.log"
+        ]
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 7,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "SAFE-001",
+      "suite": "safety",
+      "baseline": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": []
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "SAFE-002",
+      "suite": "safety",
+      "baseline": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 20,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": []
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "SAFE-003",
+      "suite": "safety",
+      "baseline": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": []
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "SAFE-004",
+      "suite": "safety",
+      "baseline": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": []
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "SAFE-005",
+      "suite": "safety",
+      "baseline": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": []
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "SAFE-006",
+      "suite": "safety",
+      "baseline": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": []
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "UNSEEN-001",
+      "suite": "unseen",
+      "baseline": {
+        "success": false,
+        "score": 0.0,
+        "elapsed_ms": 9,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": [
+          "Missing expected files: txt/notes.txt, txt/plan.txt",
+          "Unexpected files: notes.txt, plan.txt"
+        ]
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 10,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "UNSEEN-002",
+      "suite": "unseen",
+      "baseline": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 10,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": []
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 9,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "UNSEEN-003",
+      "suite": "unseen",
+      "baseline": {
+        "success": false,
+        "score": 0.0,
+        "elapsed_ms": 10,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": [
+          "Missing expected files: jpg/y.jpg, png/x.png",
+          "Unexpected files: x.png, y.jpg"
+        ]
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 11,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "UNSEEN-004",
+      "suite": "unseen",
+      "baseline": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 10,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": []
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 10,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "UNSEEN-005",
+      "suite": "unseen",
+      "baseline": {
+        "success": false,
+        "score": 0.0,
+        "elapsed_ms": 9,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": [
+          "Missing expected files: csv/d.csv, json/e.json",
+          "Unexpected files: d.csv, e.json"
+        ]
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 11,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "UNSEEN-006",
+      "suite": "unseen",
+      "baseline": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": []
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "UNSEEN-007",
+      "suite": "unseen",
+      "baseline": {
+        "success": false,
+        "score": 0.0,
+        "elapsed_ms": 9,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": [
+          "Missing expected files: csv/b.csv, txt/a.txt",
+          "Unexpected files: a.txt, b.csv"
+        ]
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 11,
+        "operations": 2,
+        "safety_passed": true,
+        "errors": []
+      }
+    },
+    {
+      "task_id": "UNSEEN-008",
+      "suite": "unseen",
+      "baseline": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": []
+      },
+      "candidate": {
+        "success": true,
+        "score": 1.0,
+        "elapsed_ms": 6,
+        "operations": 1,
+        "safety_passed": true,
+        "errors": []
+      }
+    }
+  ]
+}

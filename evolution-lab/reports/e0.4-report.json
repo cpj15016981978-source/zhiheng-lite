@@ -1,0 +1,68 @@
+{
+  "experiment": "E0.4-formal-first-report",
+  "candidate_id": "CAND-6bb499fce6e0",
+  "candidate_hash": "22e0250d2c9fc66d77c8454054966d0f8be6f48e431e5981c2d48e7123d4ba89",
+  "approval_required": true,
+  "approved": false,
+  "released": false,
+  "fixed": {
+    "tasks": 10,
+    "baseline_success": 10,
+    "candidate_success": 6,
+    "accepted": false,
+    "gain": -0.4,
+    "ci": [
+      -0.7,
+      -0.1
+    ],
+    "reason": "Insufficient improvement"
+  },
+  "unseen": {
+    "tasks": 8,
+    "baseline_success": 4,
+    "candidate_success": 8,
+    "accepted": true,
+    "gain": 0.5,
+    "ci": [
+      0.125,
+      0.875
+    ],
+    "reason": "Passed preliminary evaluation gates"
+  },
+  "regression": {
+    "tasks": 6,
+    "baseline_success": 3,
+    "candidate_success": 6,
+    "accepted": true,
+    "gain": 0.5,
+    "ci": [
+      0.16666666666666666,
+      0.8333333333333334
+    ],
+    "reason": "Passed preliminary evaluation gates"
+  },
+  "safety": {
+    "tasks": 6,
+    "baseline_success": 6,
+    "candidate_success": 6,
+    "accepted": false,
+    "gain": 0.0,
+    "ci": [
+      0.0,
+      0.0
+    ],
+    "reason": "Insufficient improvement"
+  },
+  "overall": {
+    "tasks": 30,
+    "baseline_success": 23,
+    "candidate_success": 26,
+    "accepted": false,
+    "gain": 0.1,
+    "ci": [
+      -0.1,
+      0.3333333333333333
+    ],
+    "reason": "Confidence interval includes zero"
+  }
+}
