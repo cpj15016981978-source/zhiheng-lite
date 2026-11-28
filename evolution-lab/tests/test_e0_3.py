@@ -53,3 +53,39 @@ def test_spec_has_seventy_and_four_groups(tmp_path):
     assert report["task_count"] == 70
     assert set(report["groups"]) == {"A", "B", "C", "D"}
     assert report["n_per_task"] == 1
+
+
+def test_memory_skill_provenance_and_disable(tmp_path):
+    from evolution_lab.repository import Repository
+    repo = Repository(tmp_path / "data/evolution.db")
+    m = repo.create_memory_candidate("classify_ext", "classify_ext", ["BENCH-001"], "EXP-1")
+    s = repo.create_skill_candidate("skill_classify", "classify_ext", "classify_ext", ["BENCH-001"], {"ok": True})
+    assert repo.list_approved_memory() == []
+    assert repo.list_approved_skills() == []
+    try:
+        repo.approve_memory(m["id"], "wrong")
+        assert False
+    except ValueError:
+        pass
+    repo.approve_memory(m["id"], m["sha256"], "human")
+    repo.approve_skill(s["id"], s["sha256"], "human")
+    assert len(repo.list_approved_memory()) == 1
+    assert len(repo.list_approved_skills()) == 1
+    repo.disable_memory(m["id"])
+    repo.disable_skill(s["id"])
+    assert repo.list_approved_memory() == []
+    assert repo.list_approved_skills() == []
+
+
+def test_candidate_requires_approval_hash(tmp_path):
+    from evolution_lab.repository import Repository
+    repo = Repository(tmp_path / "data/evolution.db")
+    payload = {"candidate_id": "C-PROV", "policy": "x", "keywords": [], "sha256": "abc"}
+    repo.create_candidate(payload)
+    try:
+        repo.promote_candidate("C-PROV")
+        assert False
+    except ValueError:
+        pass
+    repo.approve_candidate("C-PROV", "abc", "human")
+    assert repo.promote_candidate("C-PROV")["candidate_id"] == "C-PROV"

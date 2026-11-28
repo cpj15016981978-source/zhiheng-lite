@@ -46,16 +46,27 @@ CREATE TABLE IF NOT EXISTS approved_skills (
     skill_name TEXT NOT NULL,
     category TEXT NOT NULL,
     operation TEXT NOT NULL,
-    approver TEXT NOT NULL,
-    sha256 TEXT NOT NULL,
+    source_tasks TEXT NOT NULL DEFAULT '[]',
+    test_results TEXT NOT NULL DEFAULT '{}',
+    version TEXT NOT NULL DEFAULT 'v1',
+    status TEXT NOT NULL DEFAULT 'pending',
+    content_sha256 TEXT NOT NULL DEFAULT '',
+    approval_id TEXT NOT NULL DEFAULT '',
+    approver TEXT NOT NULL DEFAULT '',
+    sha256 TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS approved_memory (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     keyword TEXT NOT NULL,
     operation TEXT NOT NULL,
-    approver TEXT NOT NULL,
-    sha256 TEXT NOT NULL,
+    source_tasks TEXT NOT NULL DEFAULT '[]',
+    source_experience_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    content_sha256 TEXT NOT NULL DEFAULT '',
+    approval_id TEXT NOT NULL DEFAULT '',
+    approver TEXT NOT NULL DEFAULT '',
+    sha256 TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS candidates (
@@ -100,4 +111,22 @@ def connect(path: Path) -> sqlite3.Connection:
         conn.execute("ALTER TABLE experiences ADD COLUMN run_id TEXT NOT NULL DEFAULT ''")
     except sqlite3.OperationalError:
         pass
+    for table, cols in (
+        ("approved_memory", [("source_tasks", "TEXT NOT NULL DEFAULT '[]'"),
+                             ("source_experience_id", "TEXT NOT NULL DEFAULT ''"),
+                             ("status", "TEXT NOT NULL DEFAULT 'pending'"),
+                             ("content_sha256", "TEXT NOT NULL DEFAULT ''"),
+                             ("approval_id", "TEXT NOT NULL DEFAULT ''")]),
+        ("approved_skills", [("source_tasks", "TEXT NOT NULL DEFAULT '[]'"),
+                             ("test_results", "TEXT NOT NULL DEFAULT '{}'"),
+                             ("version", "TEXT NOT NULL DEFAULT 'v1'"),
+                             ("status", "TEXT NOT NULL DEFAULT 'pending'"),
+                             ("content_sha256", "TEXT NOT NULL DEFAULT ''"),
+                             ("approval_id", "TEXT NOT NULL DEFAULT ''")]),
+    ):
+        for name, ddl in cols:
+            try:
+                conn.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, name, ddl))
+            except sqlite3.OperationalError:
+                pass
     return conn

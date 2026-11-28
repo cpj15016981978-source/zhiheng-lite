@@ -111,3 +111,11 @@ Still deterministic; approval pending; do not report as learned H1/H3.
 `run-e0.2c --n 3`: B reads approved_memory, C reads approved_skills, D uses a generated frozen policy.
 Result: H1 +0.286, H2 +0.286, H3 +0.143, H4 +0.714; cost D/A 0.888; safety 10/10.
 Approval pending; artifacts are still deterministic/seeded, not a human-approved learned result.
+
+
+## Provenance gate
+
+E0.2c now leaves memory/skills/candidate pending until a human approves each hash.
+With nothing approved, B/C/D stay at baseline (0.0 benchmark/unseen), which is expected.
+CLI: `approve-memory`, `approve-skill`, `approve`.
+18 tests pass.

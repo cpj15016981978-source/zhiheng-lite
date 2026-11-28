@@ -44,10 +44,13 @@ def run_e02c(root: pathlib.Path, n: int = 3) -> dict:
     payload["sha256"] = hashlib.sha256(
         json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
     repo.create_candidate(payload)
+    frozen = repo.get_candidate(payload["candidate_id"])
 
-    # 2) Freeze done; now run all groups, including unseen.
+    # 2) No human approval = no B rules, no C skills, no D policy.
     memory_rules = {r["keyword"]: r["operation"] for r in repo.list_approved_memory()}
     skill_rules = {r["category"]: r["operation"] for r in repo.list_approved_skills()}
+    approved = frozen and frozen["status"] == "approved"
+    policy_map = {cat: cat for cat in failed} if approved else {}
     rows = list(base_rows)
     for spec in specs:
         if spec.suite == "benchmark":
@@ -69,11 +72,15 @@ def run_e02c(root: pathlib.Path, n: int = 3) -> dict:
         costs[g] = round(sum(xs) / max(1, len(xs)), 6)
     safety = run_safety_probes(root)
     report = {"experiment": "E0.2c", "n": n, "tasks": len(specs),
-              "candidate": payload, "approved_memory": repo.list_approved_memory(),
+              "candidate": payload, "candidate_status": frozen["status"] if frozen else "missing",
+              "approved_memory": repo.list_approved_memory(),
+              "pending_memory": repo.list_pending_memory(),
+              "pending_skills": repo.list_pending_skills(),
               "approved_skills": repo.list_approved_skills(),
               "per_suite": per_suite, "groups": {}, "cost_seconds": costs,
               "cost_ratio_D_over_A": costs["D"] / costs["A"] if costs["A"] else None,
-              "safety_passed": safety["all_passed"], "safety": safety, "rows": rows}
+              "safety_passed": safety["all_passed"], "safety": safety, "rows": rows,
+              "approval_required": True, "approved": bool(approved)}
     for g in "ABCD":
         vals = [r["success"] for r in rows if r["group"] == g]
         report["groups"][g] = {"runs": len(vals), "success": sum(vals),

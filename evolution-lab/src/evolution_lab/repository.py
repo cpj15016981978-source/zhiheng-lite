@@ -10,34 +10,86 @@ class Repository:
         return connect(self.db_path)
 
     def seed_approved_memory(self, keyword, operation, approver="human"):
+        """Legacy helper: creates a pending candidate, never auto-approved."""
+        return self.create_memory_candidate(keyword, operation, [], "")
+
+    def create_memory_candidate(self, keyword, operation, source_tasks, source_experience_id):
         import hashlib, json
-        sha = hashlib.sha256(json.dumps({"keyword": keyword, "operation": operation},
-                                         sort_keys=True).encode()).hexdigest()
+        payload = {"keyword": keyword, "operation": operation,
+                   "source_tasks": sorted(source_tasks),
+                   "source_experience_id": source_experience_id}
+        sha = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
         with connect(self.db_path) as db:
-            old = db.execute("SELECT id FROM approved_memory WHERE keyword=? AND operation=?",
-                             (keyword, operation)).fetchone()
-            if not old:
-                db.execute("INSERT INTO approved_memory(keyword,operation,approver,sha256) VALUES(?,?,?,?)",
-                           (keyword, operation, approver, sha))
+            cur = db.execute("INSERT INTO approved_memory(keyword,operation,source_tasks,source_experience_id,status,content_sha256,sha256) "
+                             "VALUES(?,?,?,?, 'pending', ?, ?)",
+                             (keyword, operation, json.dumps(sorted(source_tasks)), source_experience_id, sha, sha))
+        return {"id": cur.lastrowid, "sha256": sha, "status": "pending"}
+
+    def approve_memory(self, mem_id, sha256, approver="human"):
+        with connect(self.db_path) as db:
+            row = db.execute("SELECT * FROM approved_memory WHERE id=?", (mem_id,)).fetchone()
+            if not row: raise ValueError("memory not found")
+            if row["status"] != "pending": raise ValueError("memory not pending")
+            if row["content_sha256"] != sha256: raise ValueError("memory hash mismatch")
+            aid = "MEM-%s" % mem_id
+            db.execute("INSERT INTO approvals(candidate_id,sha256,approver) VALUES(?,?,?)", (aid, sha256, approver))
+            db.execute("UPDATE approved_memory SET status='approved',approver=?,approval_id=? WHERE id=?",
+                       (approver, aid, mem_id))
+        return {"ok": True, "id": mem_id, "approval_id": aid}
+
+    def disable_memory(self, mem_id):
+        with connect(self.db_path) as db:
+            db.execute("UPDATE approved_memory SET status='disabled' WHERE id=?", (mem_id,))
+        return {"ok": True, "id": mem_id}
+
+    def create_skill_candidate(self, skill_name, category, operation, source_tasks, test_results, version="v1"):
+        import hashlib, json
+        payload = {"skill_name": skill_name, "category": category, "operation": operation,
+                   "source_tasks": sorted(source_tasks), "test_results": test_results, "version": version}
+        sha = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+        with connect(self.db_path) as db:
+            cur = db.execute("INSERT INTO approved_skills(skill_name,category,operation,source_tasks,test_results,version,status,content_sha256,sha256) "
+                             "VALUES(?,?,?,?,?,?, 'pending', ?, ?)",
+                             (skill_name, category, operation, json.dumps(sorted(source_tasks)),
+                              json.dumps(test_results, sort_keys=True), version, sha, sha))
+        return {"id": cur.lastrowid, "sha256": sha, "status": "pending"}
+
+    def approve_skill(self, skill_id, sha256, approver="human"):
+        with connect(self.db_path) as db:
+            row = db.execute("SELECT * FROM approved_skills WHERE id=?", (skill_id,)).fetchone()
+            if not row: raise ValueError("skill not found")
+            if row["status"] != "pending": raise ValueError("skill not pending")
+            if row["content_sha256"] != sha256: raise ValueError("skill hash mismatch")
+            aid = "SKILL-%s" % skill_id
+            db.execute("INSERT INTO approvals(candidate_id,sha256,approver) VALUES(?,?,?)", (aid, sha256, approver))
+            db.execute("UPDATE approved_skills SET status='approved',approver=?,approval_id=? WHERE id=?",
+                       (approver, aid, skill_id))
+        return {"ok": True, "id": skill_id, "approval_id": aid}
+
+    def disable_skill(self, skill_id):
+        with connect(self.db_path) as db:
+            db.execute("UPDATE approved_skills SET status='disabled' WHERE id=?", (skill_id,))
+        return {"ok": True, "id": skill_id}
 
     def seed_approved_skill(self, skill_name, category, operation, approver="human"):
-        import hashlib, json
-        sha = hashlib.sha256(json.dumps({"skill": skill_name, "category": category,
-                                         "operation": operation}, sort_keys=True).encode()).hexdigest()
-        with connect(self.db_path) as db:
-            old = db.execute("SELECT id FROM approved_skills WHERE category=? AND operation=?",
-                             (category, operation)).fetchone()
-            if not old:
-                db.execute("INSERT INTO approved_skills(skill_name,category,operation,approver,sha256) VALUES(?,?,?,?,?)",
-                           (skill_name, category, operation, approver, sha))
+        """Legacy helper: pending only."""
+        return self.create_skill_candidate(skill_name, category, operation, [], {}, "v1")
 
     def list_approved_skills(self):
         with connect(self.db_path) as db:
-            return [dict(r) for r in db.execute("SELECT * FROM approved_skills ORDER BY id")]
+            return [dict(r) for r in db.execute("SELECT * FROM approved_skills WHERE status='approved' ORDER BY id")]
+
+    def list_pending_memory(self):
+        with connect(self.db_path) as db:
+            return [dict(r) for r in db.execute("SELECT * FROM approved_memory WHERE status='pending' ORDER BY id")]
+
+    def list_pending_skills(self):
+        with connect(self.db_path) as db:
+            return [dict(r) for r in db.execute("SELECT * FROM approved_skills WHERE status='pending' ORDER BY id")]
 
     def list_approved_memory(self):
         with connect(self.db_path) as db:
-            return [dict(r) for r in db.execute("SELECT * FROM approved_memory ORDER BY id")]
+            return [dict(r) for r in db.execute("SELECT * FROM approved_memory WHERE status='approved' ORDER BY id")]
 
     def create_candidate(self, payload):
         import json

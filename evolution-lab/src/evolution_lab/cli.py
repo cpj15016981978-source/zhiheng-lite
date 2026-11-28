@@ -10,7 +10,7 @@ from .repository import Repository
 
 def main():
     parser = argparse.ArgumentParser(prog="evolve-lab")
-    parser.add_argument("command", choices=["init", "verify-dataset", "run-benchmark", "run-e0.2", "run-e0.2b", "run-e0.4", "run-spec", "run-e0.2c", "report", "approve", "promote", "rollback"])
+    parser.add_argument("command", choices=["init", "verify-dataset", "run-benchmark", "run-e0.2", "run-e0.2b", "run-e0.4", "run-spec", "run-e0.2c", "report", "approve", "approve-memory", "approve-skill", "promote", "rollback"])
     parser.add_argument("--root", default=".")
     parser.add_argument("--id", default="")
     parser.add_argument("--sha", default="")
@@ -45,6 +45,10 @@ def main():
         repo = Repository(root / "data" / "evolution.db")
         if args.command == "approve":
             print(json.dumps(repo.approve_candidate(args.id, args.sha, args.approver), ensure_ascii=False))
+        elif args.command == "approve-memory":
+            print(json.dumps(repo.approve_memory(int(args.id), args.sha, args.approver), ensure_ascii=False))
+        elif args.command == "approve-skill":
+            print(json.dumps(repo.approve_skill(int(args.id), args.sha, args.approver), ensure_ascii=False))
         elif args.command == "promote":
             print(json.dumps(repo.promote_candidate(args.id), ensure_ascii=False))
         else:
