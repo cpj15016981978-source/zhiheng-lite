@@ -33,10 +33,16 @@ def run_e02c(root: pathlib.Path, n: int = 3) -> dict:
                      and not any(r["task_id"] == s.task_id and r["success"] for r in base_rows)})
     memory_cats = failed[:4]
     skill_cats = failed[:8]
+    failed_tasks = [s.task_id for s in specs if s.suite == "benchmark"
+                    and not any(r["task_id"] == s.task_id and r["success"] for r in base_rows)]
     for cat in memory_cats:
-        repo.seed_approved_memory(cat, cat, "e0.2c")
+        src = [s.task_id for s in specs if s.suite == "benchmark" and s.category == cat]
+        repo.create_memory_candidate(cat, cat, src, "EXP-" + cat)
     for cat in skill_cats:
-        repo.seed_approved_skill("skill_" + cat, cat, cat, "e0.2c")
+        src = [s.task_id for s in specs if s.suite == "benchmark" and s.category == cat]
+        repo.create_skill_candidate("skill_" + cat, cat, cat, src,
+                                    {"source_count": len(src), "benchmark_failures": len(failed_tasks)},
+                                    "v1")
     policy_map = {cat: cat for cat in failed}
     payload = {"candidate_id": "CAND-E02C", "policy": "select_operation",
                "source": "benchmark_failures", "categories": sorted(policy_map),
