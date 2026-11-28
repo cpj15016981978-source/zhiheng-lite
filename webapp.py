@@ -663,6 +663,12 @@ class Handler(BaseHTTPRequestHandler):
                 files = [x for x in JR.list_file_proposals("pending") if x.get("plan_id") == p["id"]]
                 out.append({"plan": p, "jobs": jobs, "files": files})
             self._send(200, {"items": out})
+        elif self.path.split("?", 1)[0] == "/api/files/diff":
+            try:
+                pid = int(urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("id", [0])[0])
+                self._send(200, JR.file_diff(pid))
+            except Exception as e:
+                self._send(400, {"ok": False, "error": "%s: %s" % (type(e).__name__, e)})
         elif self.path == "/api/files/pending":
             self._send(200, {"items": JR.list_file_proposals("pending")})
         elif self.path == "/api/inbox":
@@ -1609,7 +1615,8 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     out = convs.update_meta(PF.current(), cid,
                                             payload.get("title"),
-                                            payload.get("pinned"))
+                                            payload.get("pinned"),
+                                            payload.get("archived"))
                 except ValueError as exc:
                     self._send(400, {"ok": False, "error": str(exc)})
                     return

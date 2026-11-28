@@ -563,6 +563,30 @@ def list_file_proposals(status=None):
     return [dict(r) for r in rows]
 
 
+def get_file_proposal(pid):
+    with closing(_conn()) as c:
+        row = c.execute("SELECT * FROM file_proposals WHERE id=?", (int(pid),)).fetchone()
+    return dict(row) if row else None
+
+
+def file_diff(pid):
+    """提案与 workspace 当前内容的 unified diff；新文件就是全新增。"""
+    import difflib
+    from pai import paths
+    row = get_file_proposal(pid)
+    if not row:
+        raise ValueError("没有这条文件提案")
+    name = _safe_filename(row["filename"])
+    p = paths.WORKSPACE / name
+    old = p.read_text(encoding="utf-8", errors="replace") if p.is_file() else ""
+    new = str(row.get("content") or "")
+    diff = difflib.unified_diff(old.splitlines(), new.splitlines(),
+                                fromfile="workspace/" + name,
+                                tofile="提案/" + name, lineterm="")
+    return {"ok": True, "id": int(pid), "filename": name,
+            "is_new": not p.is_file(), "diff": "\n".join(diff)}
+
+
 def approve_file_proposal(pid):
     from pai import paths, exec_guard as EG
     with closing(_conn()) as c, c:

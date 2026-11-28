@@ -99,6 +99,10 @@ class ConversationStore:
                 self.conn.execute("alter table conversation_messages add column %s %s" % (col, ddl))
             except sqlite3.OperationalError:
                 pass
+        try:
+            self.conn.execute("alter table conversations add column archived integer not null default 0")
+        except sqlite3.OperationalError:
+            pass
         self.conn.commit()
 
     def close(self):
@@ -151,11 +155,12 @@ class ConversationStore:
         if not cid:
             return
         self.conn.execute(
-            "insert into conversations(profile,id,title,pinned,updated_at) "
-            "values(?,?,?,?,?) on conflict(profile,id) do update set "
-            "title=excluded.title, pinned=excluded.pinned, updated_at=excluded.updated_at",
+            "insert into conversations(profile,id,title,pinned,archived,updated_at) "
+            "values(?,?,?,?,?,?) on conflict(profile,id) do update set "
+            "title=excluded.title, pinned=excluded.pinned, archived=excluded.archived, updated_at=excluded.updated_at",
             (profile, cid, str(sess.get("title") or "新对话")[:30],
              1 if sess.get("pinned") else 0,
+             1 if sess.get("archived") else 0,
              int(sess.get("updated") or _dt.datetime.now().timestamp() * 1000)))
 
     @_locked
@@ -281,7 +286,7 @@ class ConversationStore:
     def load_from_messages(self, profile):
         snap = self._migrate_snapshot(profile)
         convs = [dict(r) for r in self.conn.execute(
-            "select id,title,pinned,updated_at from conversations "
+            "select id,title,pinned,archived,updated_at from conversations "
             "where profile=? order by pinned desc, updated_at desc", (profile,))]
         msgs = [dict(r) for r in self.conn.execute(
             "select conversation_id,role,content,reasoning from conversation_messages "
@@ -297,6 +302,7 @@ class ConversationStore:
                 "id": c["id"],
                 "title": c["title"] or "新对话",
                 "pinned": bool(c["pinned"]),
+                "archived": bool(c["archived"]),
                 "updated": int(c["updated_at"] or 0),
                 "messages": by.get(c["id"], []),
             })
@@ -307,18 +313,20 @@ class ConversationStore:
                 "updatedAt": max([s["updated"] for s in sessions] or [0])}
 
     @_locked
-    def update_meta(self, profile, conversation_id, title=None, pinned=None):
+    def update_meta(self, profile, conversation_id, title=None, pinned=None, archived=None):
         cid = str(conversation_id or "").strip()
         if not cid:
             raise ValueError("缺 conversation_id")
         self.conn.execute(
-            "insert into conversations(profile,id,title,pinned,updated_at) "
-            "values(?,?,?,?,?) on conflict(profile,id) do update set "
-            "title=coalesce(?,title), pinned=coalesce(?,pinned), updated_at=excluded.updated_at",
+            "insert into conversations(profile,id,title,pinned,archived,updated_at) "
+            "values(?,?,?,?,?,?) on conflict(profile,id) do update set "
+            "title=coalesce(?,title), pinned=coalesce(?,pinned), "
+            "archived=coalesce(?,archived), updated_at=excluded.updated_at",
             (profile, cid, str(title or "新对话")[:30],
-             1 if pinned else 0, int(_dt.datetime.now().timestamp() * 1000),
+             1 if pinned else 0, 1 if archived else 0, int(_dt.datetime.now().timestamp() * 1000),
              None if title is None else str(title)[:30],
-             None if pinned is None else (1 if pinned else 0)))
+             None if pinned is None else (1 if pinned else 0),
+             None if archived is None else (1 if archived else 0)))
         snap = self.load(profile)
         sess = next((s for s in (snap.get("sessions") or []) if s.get("id") == cid), None)
         if sess is None:
@@ -329,6 +337,8 @@ class ConversationStore:
             sess["title"] = str(title)[:30]
         if pinned is not None:
             sess["pinned"] = bool(pinned)
+        if archived is not None:
+            sess["archived"] = bool(archived)
         sess["updated"] = int(_dt.datetime.now().timestamp() * 1000)
         snap["sessions"] = (snap.get("sessions") or [])[:50]
         snap["active"] = snap.get("active") or cid
@@ -336,7 +346,8 @@ class ConversationStore:
         self.save(profile, snap)
         self.conn.commit()
         return {"ok": True, "conversation_id": cid,
-                "title": sess["title"], "pinned": bool(sess.get("pinned"))}
+                "title": sess["title"], "pinned": bool(sess.get("pinned")),
+                "archived": bool(sess.get("archived"))}
 
     @_locked
     def delete_conversation(self, profile, conversation_id):

@@ -104,6 +104,12 @@ class TrajectoryTest(unittest.TestCase):
         self.assertEqual("agent_step", steps[-1]["action"])
         self.assertEqual(steps[0]["id"], steps[-1]["depends_on"][0])
 
+    def test_file_diff_marks_new_file(self):
+        prop = JR.create_file_proposal("diff-test.md", "a\nb\n")
+        d = JR.file_diff(prop["id"])
+        self.assertTrue(d["is_new"])
+        self.assertIn("+a", d["diff"])
+
     def test_verifier_file_and_exit(self):
         (PATHS.WORKSPACE / "a.md").write_text("hello world", encoding="utf-8")
         out = VF.verify({"file_exists": "a.md", "file_contains": [{"path": "a.md", "text": "hello"}],

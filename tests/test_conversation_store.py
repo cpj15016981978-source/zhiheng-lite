@@ -74,6 +74,13 @@ class ConversationStoreTest(unittest.TestCase):
         got = self.s.load_from_messages("work")
         self.assertEqual(got["sessions"][0]["messages"][0]["content"], "嗨")
 
+    def test_meta_archive_persists(self):
+        self.s.save("work", {"sessions": [{"id": "a", "title": "A", "messages": []}]})
+        out = self.s.update_meta("work", "a", archived=True)
+        self.assertTrue(out["archived"])
+        got = self.s.load_from_messages("work")
+        self.assertTrue(got["sessions"][0]["archived"])
+
     def test_meta_pin_persists_and_sorts_first(self):
         self.s.append_message("work", "a", "甲", {"role": "user", "content": "a"})
         self.s.append_message("work", "b", "乙", {"role": "user", "content": "b"})

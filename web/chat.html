@@ -64,6 +64,7 @@
     outline: none;
   }
   .side-search input:focus { border-color: var(--accent2); }
+  .arch-toggle { display:block; padding:0 14px 8px; color:var(--muted); font-size:11px; cursor:pointer; }
   .session {
     padding: 10px 10px; margin: 3px 0; border-radius: 9px; cursor: pointer;
     color: var(--muted); font-size: 13px; display: flex; gap: 8px;
@@ -378,6 +379,7 @@
     </div>
     <button class="new" id="newChat">＋ 新对话</button>
     <div class="side-search"><input id="sessionSearch" placeholder="搜索对话…" /></div>
+    <label class="arch-toggle"><input type="checkbox" id="showArchived" /> 显示归档</label>
     <div class="sessions" id="sessions"></div>
     <div class="side-nav"><a href="/files">文件审批</a><a href="/coordinator">协调者</a></div>
     <div class="side-foot">知衡记得你，月白回答你。</div>
@@ -764,6 +766,7 @@
   let stream = null;
   let streaming = false;
   let sessionQuery = '';
+  let showArchived = false;
   let quoted = null;
   let attachments = [];
   let serverPulled = false;
@@ -845,7 +848,7 @@
     try {
       await fetch('/api/conversations/' + encodeURIComponent(s.id) + '/meta', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: s.title || '新对话', pinned: !!s.pinned })
+        body: JSON.stringify({ title: s.title || '新对话', pinned: !!s.pinned, archived: !!s.archived })
       });
     } catch (e) {}
   }
@@ -975,6 +978,7 @@
     sessionsEl.innerHTML = '';
     const q = sessionQuery.trim().toLowerCase();
     let list = state.sessions.filter(s => {
+      if (!showArchived && s.archived) return false;
       if (!q) return true;
       if ((s.title || '').toLowerCase().includes(q)) return true;
       return (s.messages || []).some(m => (m.content || '').toLowerCase().includes(q));
@@ -992,9 +996,11 @@
         '<span class="acts"><button class="pin" title="' + (s.pinned ? '取消置顶' : '置顶') + '">' +
         (s.pinned ? '📌' : '⇧') + '</button>' +
         '<button class="ren" title="重命名">✎</button>' +
+        '<button class="arch" title="' + (s.archived ? '取消归档' : '归档（只藏不删）') + '">' + (s.archived ? '▣' : '□') + '</button>' +
         '<button class="del" title="删除">×</button></span>';
       d.querySelector('.pin').onclick = (e) => togglePin(s.id, e);
       d.querySelector('.ren').onclick = (e) => renameSession(s.id, e);
+      d.querySelector('.arch').onclick = (e) => toggleArchive(s.id, e);
       d.querySelector('.del').onclick = (e) => deleteSession(s.id, e);
       sessionsEl.appendChild(d);
     }
@@ -1007,6 +1013,14 @@
     save(); renderAll();
     syncMeta(s);
     toast(s.pinned ? '已置顶' : '已取消置顶');
+  }
+  function toggleArchive(id, ev) {
+    ev.stopPropagation();
+    const s = state.sessions.find(x => x.id === id);
+    if (!s) return;
+    s.archived = !s.archived;
+    save(); renderAll(); syncMeta(s);
+    toast(s.archived ? '已归档（只藏不删）' : '已取消归档');
   }
   function renameSession(id, ev) {
     ev.stopPropagation();
@@ -2417,7 +2431,15 @@
       box.hidden = false;
       box.innerHTML = '<b>待审批文件</b>' + items.slice(0,3).map(x =>
         '<div class="approval-row" data-id="'+x.id+'"><div>'+escapeHtml(x.filename)+' <span class="muted">#'+x.id+'</span></div>' +
-        '<div class="row"><button data-ok="'+x.id+'">批准</button><button data-no="'+x.id+'">拒绝</button><span class="muted" data-state></span></div></div>').join('');
+        '<div class="row"><button data-ok="'+x.id+'">批准</button><button data-no="'+x.id+'">拒绝</button><button data-diff="'+x.id+'">查看 diff</button></div><pre data-diffbody="'+x.id+'" style="display:none"></pre><span class="muted" data-state></span></div>').join('');
+      box.querySelectorAll('button[data-diff]').forEach(b => b.onclick = async () => {
+        const pre = box.querySelector('pre[data-diffbody="'+b.dataset.diff+'"]');
+        if (!pre) return;
+        pre.style.display = 'block'; pre.textContent = 'diff 加载中…';
+        try { const r = await fetch('/api/files/diff?id=' + b.dataset.diff); const d = await r.json();
+          pre.textContent = r.ok ? (d.diff || '（无差异）') : (d.error || 'diff 失败');
+        } catch (e) { pre.textContent = 'diff 失败'; }
+      });
       box.querySelectorAll('button[data-ok]').forEach(b => b.onclick = async () => {
         const id = b.dataset.ok; const st = b.parentElement.querySelector('[data-state]');
         if (st) st.textContent = '申请审批 token…';
@@ -2834,6 +2856,7 @@
   $('#writeStyleLearn').onclick = learnStyle;
   $('#writeStyleClear').onclick = clearStyle;
   $('#sessionSearch').oninput = (e) => { sessionQuery = e.target.value || ''; renderSessions(); };
+  $('#showArchived').onchange = (e) => { showArchived = !!e.target.checked; renderSessions(); };
   $('#quoteCancel').onclick = clearQuote;
   $('#attachBtn').onclick = () => $('#fileInput').click();
   const voiceBtn = $('#voiceBtn');
