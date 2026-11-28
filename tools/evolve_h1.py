@@ -72,6 +72,7 @@ PROMPT = """你是知衡的协调者。只输出 JSON：
 - 读文件内容用 read_text；看目录用 list_dir；摘要用 summarize_file；生成/判断才用 agent_step。
 - 只使用清单里的路径；不要发明 shell。
 - 1-6 步；depends_on 只引用前面的 id。
+- 参考动作只用于选择动作，不是文本模板；不要照抄任何经验句子或路径。
 可用路径：
 %s
 %s
@@ -161,8 +162,10 @@ def evaluate_plan(raw, expected):
 
 def fix_path(p):
     p = str(p or "").strip().replace("\\", "/")
-    if p in ("", "/", ".", "./", "workspace", "workspace/"):
+    if p in ("", "/", ".", "./", "workspace", "workspace/", "/workspace", "/workspace/"):
         return "."
+    if p.startswith("/workspace/"):
+        return p[len("/workspace/"):]
     if p.startswith("workspace/"):
         return p[len("workspace/"):]
     return p
@@ -227,18 +230,27 @@ def main():
         if row["ok"]:
             MEM.record_experience(tid, goal, "succeeded", ",".join(row["actions"]),
                                   {"verified": row.get("verified", 0)},
-                                  lesson(goal, row["actions"]), confidence=0.8)
+                                  "", confidence=0.8)
     experiences = MEM.recall_experiences("", 50)
 
     def experience_for(goal):
+        """v0.2 action-only：只给成功动作序列，不给长句/路径/原文。"""
         q = tokens(goal)
         scored = []
         for e in experiences:
-            score = len(q & tokens(e.get("goal", "") + " " + e.get("lesson", "")))
+            score = len(q & tokens(e.get("goal", "")))
             if score:
                 scored.append((score, e))
         scored.sort(key=lambda x: -x[0])
-        return "\n经验（供参考）：\n" + "\n".join("- " + e["lesson"] for _s, e in scored[:3]) if scored else ""
+        if not scored:
+            return ""
+        lines = []
+        for _s, e in scored[:3]:
+            acts = [x for x in str(e.get("action") or "").split(",") if x]
+            if acts:
+                lines.append(" → ".join(acts))
+        return ("\n参考动作（只作动作顺序，不要复制文字或路径）：\n" +
+                "\n".join("- " + x for x in lines)) if lines else ""
 
     base_rows, exp_rows = [], []
     for tid, goal, expected in unseen:
