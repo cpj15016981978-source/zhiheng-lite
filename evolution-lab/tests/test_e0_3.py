@@ -45,3 +45,11 @@ def test_final_report_is_pending_approval(tmp_path):
     assert report["approval_required"] is True
     assert report["approved"] is False
     assert report["fixed"]["tasks"] == 10
+
+
+def test_spec_has_seventy_and_four_groups(tmp_path):
+    from evolution_lab.four_group import run_spec
+    report = run_spec(tmp_path, n=1)
+    assert report["task_count"] == 70
+    assert set(report["groups"]) == {"A", "B", "C", "D"}
+    assert report["n_per_task"] == 1

@@ -89,3 +89,11 @@ Warning: the candidate policy is predefined (`classify` by category), not learne
 - Unseen: 4/8 -> 8/8.
 - Overall paired gain +0.1, but bootstrap 95% CI [-0.1, +0.333] includes zero.
 - Candidate is rejected; approval not granted; no release.
+
+
+## Spec run (approved v0.1)
+
+`python -m evolution_lab.cli run-spec --root . --n 3` produced 70 tasks x A/B/C/D x 3.
+Result: H1=0, H2=+0.714, H3=0, H4=+0.714; safety probes 10/10.
+This is deterministic harness, C=D, and must not be reported as learned H3/H4.
+Approval remains pending.
