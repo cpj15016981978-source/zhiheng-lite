@@ -340,6 +340,13 @@ class PurgeCoverageTest(_TempDB):
             vals[col] = marker
             c.execute("INSERT INTO memory_item(text,summary,tags,created_at) VALUES(?,?,?,?)",
                       (vals["text"], vals["summary"], vals["tags"], "t"))
+        elif table == "agent_experiences":
+            vals = {"goal": "干净目标", "lesson": "干净经验"}
+            vals[col] = marker
+            c.execute("INSERT INTO agent_experiences(task_id,goal,status,action,verification,lesson,confidence,created_at) "
+                      "VALUES(?,?,?,?,?,?,?,?)",
+                      ("task_%s" % col, vals["goal"], "succeeded", "read_text",
+                       "{}", vals["lesson"], 0.5, "t"))
         elif table == "memory_notebook":
             c.execute("INSERT INTO memory_notebook(session_id,updated_at,data) VALUES(?,?,?)",
                       ("s_%s" % col, "t", marker if col == "data" else "{}"))
@@ -425,7 +432,7 @@ class PurgeCoverageTest(_TempDB):
                                   "blanked_histories", "blanked_reasons",
                                   "world_entity", "world_relation",
                                   "world_event", "world_belief",
-                                  "memory_item", "memory_notebook"})
+                                  "memory_item", "memory_notebook", "agent_experiences"})
 
 
 if __name__ == "__main__":

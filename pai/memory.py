@@ -568,7 +568,7 @@ class Memory:
                   "blanked_histories": 0, "blanked_reasons": 0,
                   "world_entity": 0, "world_relation": 0,
                   "world_event": 0, "world_belief": 0,
-                  "memory_item": 0, "memory_notebook": 0}
+                  "memory_item": 0, "memory_notebook": 0, "agent_experiences": 0}
 
         # ---------- A：活内容，删行 ----------
         for table, cols, action in _TEXT_HOSTS:
