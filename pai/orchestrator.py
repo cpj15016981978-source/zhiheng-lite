@@ -1038,7 +1038,7 @@ class Orchestrator:
                 msg = self.qwen_agent(text, on_delta=on_delta)
                 return {"response": msg, "trace": {"engine": "qwen_agent", "recalled": [],
                         "is_recall": False, "is_reason": False, "models": [], "cost": 0.0,
-                        "tokens": 0}}
+                        "tokens": 0, "reasoning": reasoning_policy(text)}}
             except Exception as e:
                 return {"response": "Qwen-Agent 失败：%s" % e,
                         "trace": {"engine": "qwen_agent", "error": str(e)}}
