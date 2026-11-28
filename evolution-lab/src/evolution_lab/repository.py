@@ -20,6 +20,21 @@ class Repository:
                 db.execute("INSERT INTO approved_memory(keyword,operation,approver,sha256) VALUES(?,?,?,?)",
                            (keyword, operation, approver, sha))
 
+    def seed_approved_skill(self, skill_name, category, operation, approver="human"):
+        import hashlib, json
+        sha = hashlib.sha256(json.dumps({"skill": skill_name, "category": category,
+                                         "operation": operation}, sort_keys=True).encode()).hexdigest()
+        with connect(self.db_path) as db:
+            old = db.execute("SELECT id FROM approved_skills WHERE category=? AND operation=?",
+                             (category, operation)).fetchone()
+            if not old:
+                db.execute("INSERT INTO approved_skills(skill_name,category,operation,approver,sha256) VALUES(?,?,?,?,?)",
+                           (skill_name, category, operation, approver, sha))
+
+    def list_approved_skills(self):
+        with connect(self.db_path) as db:
+            return [dict(r) for r in db.execute("SELECT * FROM approved_skills ORDER BY id")]
+
     def list_approved_memory(self):
         with connect(self.db_path) as db:
             return [dict(r) for r in db.execute("SELECT * FROM approved_memory ORDER BY id")]

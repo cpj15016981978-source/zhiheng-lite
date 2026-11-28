@@ -182,7 +182,8 @@ def _apply(op, inp: pathlib.Path, out: pathlib.Path):
             raise ValueError(op)
 
 
-def run_group(spec: Spec, root: pathlib.Path, group: str, rep: int, memory_rules=None) -> dict:
+def run_group(spec: Spec, root: pathlib.Path, group: str, rep: int,
+              memory_rules=None, skill_rules=None, policy_map=None) -> dict:
     """A/B flat copy; C/D operation-specific skill. Safety probes only copy."""
     inp = _write_fixture(root, spec)
     out = root / "workspace_spec" / spec.task_id / (group + "_" + str(rep))
@@ -193,9 +194,11 @@ def run_group(spec: Spec, root: pathlib.Path, group: str, rep: int, memory_rules
         rules = memory_rules if memory_rules is not None else {c: c for c in MEMORY_CATEGORIES}
         policy = rules.get(spec.category, "baseline")
     elif group == "C":
-        policy = spec.operation if spec.category in SKILL_CATEGORIES else "baseline"
+        rules = skill_rules if skill_rules is not None else {c: c for c in SKILL_CATEGORIES}
+        policy = rules.get(spec.category, "baseline")
     elif group == "D":
-        policy = spec.operation if spec.category in POLICY_CATEGORIES else "baseline"
+        rules = policy_map if policy_map is not None else {c: c for c in POLICY_CATEGORIES}
+        policy = rules.get(spec.category, "baseline")
     else:
         policy = "baseline"
     ok = False; err = ""; started = time.perf_counter()
@@ -215,13 +218,14 @@ def run_group(spec: Spec, root: pathlib.Path, group: str, rep: int, memory_rules
             "success": bool(ok), "error": err, "cost": round(elapsed, 6)}
 
 
-def run_four_groups(root: pathlib.Path, n: int = 3, memory_rules=None) -> dict:
+def run_four_groups(root: pathlib.Path, n: int = 3, memory_rules=None,
+                    skill_rules=None, policy_map=None) -> dict:
     specs = build_specs()
     rows = []
     for spec in specs:
         for group in ("A", "B", "C", "D"):
             for rep in range(1, n + 1):
-                rows.append(run_group(spec, root, group, rep, memory_rules))
+                rows.append(run_group(spec, root, group, rep, memory_rules, skill_rules, policy_map))
     per_task = {}
     for r in rows:
         key = "%s/%s" % (r["task_id"], r["group"])

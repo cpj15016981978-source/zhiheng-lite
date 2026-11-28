@@ -104,3 +104,10 @@ Approval remains pending.
 `run-spec --n 3` after adding approved_memory, separate C/D policies, safety fixtures, and timing cost.
 Numbers: H1 +0.286, H2 +0.286, H3 +0.143, H4 +0.714, cost D/A 0.887, safety 10/10.
 Still deterministic; approval pending; do not report as learned H1/H3.
+
+
+## E0.2c
+
+`run-e0.2c --n 3`: B reads approved_memory, C reads approved_skills, D uses a generated frozen policy.
+Result: H1 +0.286, H2 +0.286, H3 +0.143, H4 +0.714; cost D/A 0.888; safety 10/10.
+Approval pending; artifacts are still deterministic/seeded, not a human-approved learned result.
