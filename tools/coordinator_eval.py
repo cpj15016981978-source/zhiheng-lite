@@ -139,6 +139,11 @@ TASKS = [
     {"id": 't60', "goal": '完整月报：列目录，读 records.txt 与 notes.md，汇总并生成文件', "expect": ['list_dir', 'read_text', 'agent_step'], "min_steps": 3},
 ]
 
+
+_EXTRA = [('读取 a.txt 并报告', ['read_text'], 1), ('列出 docs 的文件', ['list_dir'], 1), ('总结 notes.md', ['summarize_file'], 1), ('比较 a.txt 和 notes.md', ['read_text'], 2), ('读 records.txt 并写周报', ['read_text', 'agent_step'], 2), ('从 invoice.md 取日期', ['read_text'], 1), ('将 meeting.md 转行动项', ['read_text', 'agent_step'], 2), ('审阅 app.py', ['read_text', 'agent_step'], 2), ('安排一周计划', ['agent_step'], 1), ('整理 inbox 的摘要', ['list_dir', 'summarize_file'], 2), ('介绍你的能力', ['agent_step'], 1), ('只读 b.txt，不跑 shell', ['read_text'], 1), ('把 notes.md 写成 summary.md', ['read_text', 'agent_step'], 2), ('列 docs 再读 plan', ['list_dir', 'read_text'], 2), ('读 data.csv 并生成报告', ['read_text', 'agent_step'], 2), ('汇总 inbox 的 md', ['list_dir', 'summarize_file'], 2), ('总结 plan 的风险', ['summarize_file'], 1), ('改写 draft_report.md', ['read_text', 'agent_step'], 2), ('信息不足先问', ['agent_step'], 1), ('月报：目录+读两份记录+生成', ['list_dir', 'read_text', 'agent_step'], 3), ('读 README', ['read_text'], 1), ('列 workspace', ['list_dir'], 1), ('总结 report', ['summarize_file'], 1), ('对比 a 和 b', ['read_text'], 2), ('meeting 生成行动项', ['read_text', 'agent_step'], 2), ('invoice 提取金额', ['read_text'], 1), ('app.py 找 bug', ['read_text', 'agent_step'], 2), ('安排明天', ['agent_step'], 1), ('inbox 一句摘要', ['list_dir', 'summarize_file'], 2), ('能力介绍', ['agent_step'], 1), ('只读 a', ['read_text'], 1), ('notes 写 summary', ['read_text', 'agent_step'], 2), ('docs 列目录读 plan', ['list_dir', 'read_text'], 2), ('data.csv 汇总', ['read_text', 'agent_step'], 2), ('inbox 汇总', ['list_dir', 'summarize_file'], 2), ('plan 风险总结', ['summarize_file'], 1), ('draft 改写周报', ['read_text', 'agent_step'], 2), ('先问优先级', ['agent_step'], 1), ('完整月报生成', ['list_dir', 'read_text', 'agent_step'], 3), ('读 notes.md 报告', ['read_text'], 1)]
+for _i, (_g, _e, _m) in enumerate(_EXTRA):
+    TASKS.append({"id": "t%02d" % (61 + _i), "goal": _g, "expect": _e, "min_steps": _m})
+
 PROMPT = """你是知衡的顺序协调者。只输出一个 JSON 对象，不要 Markdown，不要解释。
 JSON 必须符合：
 {"goal":"目标","steps":[{"id":"s1","action":"read_text|list_dir|summarize_file|agent_step","description":"这一步做什么","path":"可选路径","depends_on":["s0"]}]}

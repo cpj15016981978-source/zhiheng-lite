@@ -433,7 +433,7 @@ def resume_plan(plan_id):
     with closing(_conn()) as c, c:
         rows = c.execute("SELECT * FROM jobs WHERE plan_id=? AND status='failed'", (str(plan_id),)).fetchall()
         for r in rows:
-            c.execute("UPDATE jobs SET status='pending', error='', approved=0, approved_by='', updated_at=? WHERE id=?",
+            c.execute("UPDATE jobs SET status='pending', error='', approved=0, approved_by='', attempts=0, updated_at=? WHERE id=?",
                       (_now(), r["id"]))
             _add(c, r["id"], "resumed_by_user", {"attempts": int(r["attempts"] or 0)})
             n += 1

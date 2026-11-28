@@ -42,15 +42,18 @@ class TrajectoryTest(unittest.TestCase):
         self.assertEqual(12, step["duration_ms"])
         self.assertEqual(0.5, step["cost"])
 
-    def test_resume_failed_job(self):
+    def test_resume_failed_job_resets_attempts(self):
         os.environ["PAI_JOB_RUNNER"] = "on"
         plan = JR.create_plan("测试", ["一步"])
         job = JR.create("一步", plan_id=plan["id"])
-        JR.fail(job["id"], "坏掉")
+        for _ in range(3):
+            JR.fail_or_retry(job["id"], "坏掉", max_attempts=3)
         self.assertEqual("failed", JR.get(job["id"])["status"])
+        self.assertEqual(3, JR.get(job["id"])["attempts"])
         out = JR.resume_plan(plan["id"])
         self.assertEqual(1, out["resumed"])
         self.assertEqual("pending", JR.get(job["id"])["status"])
+        self.assertEqual(0, JR.get(job["id"])["attempts"])
 
     def test_only_explicit_read_steps_are_parallel(self):
         self.assertEqual("read_text", webapp._coord_step("read:a.md")[0])
