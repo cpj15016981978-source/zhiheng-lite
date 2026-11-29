@@ -1035,7 +1035,7 @@
     syncMeta(s);
   }
   function activityHtml(m) {
-    if (!m) return '';
+    if (!m || m.role !== 'ai') return '';
     const tr = m.trace || {};
     const modes = (tr.reasoning && tr.reasoning.modes || []).join('、');
     const review = tr.self_review || {};
