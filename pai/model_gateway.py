@@ -298,6 +298,12 @@ def _complete_many(prompt, models=None, opts=None, on_delta=None, on_reasoning=N
         t0 = time.time()
         est = None
         provider, name = resolve_model(m)
+        if provider not in ("mock",) and provider not in LOCAL_PROVIDERS:
+            from pai import privacy_mode as PM
+            if not PM.allows_cloud(provider):
+                raise ModelGatewayError(
+                    "隐私模式 %s 不允许普通云 provider %s；请切 explicit_cloud 或改用本地模型"
+                    % (PM.status()["mode"], provider))
         # 离线闸门收口到 OFF（单一入口）：provider 白名单判定交给 offline.py 注册表，
         # 网关不再自己写 if enabled() + provider not in LOCAL_PROVIDERS。
         OFF.assert_allowed(OFF.provider_service(provider), ModelGatewayError,

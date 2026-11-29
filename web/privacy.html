@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>知衡 · 隐私边界</title>
+<style>
+:root{--bg:#0b141a;--panel:#101e27;--line:#223440;--text:#e6f0f6;--muted:#8fa6b6;--accent:#43d1b1;--warn:#ffb86b;--bad:#ff8d8d}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.6 "Microsoft YaHei",system-ui,sans-serif}
+header{display:flex;align-items:center;gap:12px;padding:14px 20px;border-bottom:1px solid var(--line)}
+h1{font-size:17px;margin:0}header a{margin-left:auto;color:var(--accent);text-decoration:none}
+main{max-width:980px;margin:0 auto;padding:18px}.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:14px}
+h2{font-size:15px;margin:0 0 8px}.muted{color:var(--muted);font-size:12px}.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+button{border:1px solid var(--line);border-radius:8px;padding:8px 12px;background:#0b1820;color:var(--text);cursor:pointer}
+button.on{border-color:var(--accent);color:var(--accent)}button.danger{border-color:var(--bad);color:var(--bad)}
+table{width:100%;border-collapse:collapse;margin-top:8px}td,th{border-bottom:1px solid var(--line);padding:6px;text-align:left;font-size:13px}
+pre{white-space:pre-wrap;background:#0b1820;border:1px solid var(--line);border-radius:8px;padding:10px;font-size:12px;min-height:40px}
+</style>
+</head>
+<body>
+<header><h1>隐私边界</h1><a href="/chat">回聊天</a></header>
+<main>
+  <div class="card">
+    <h2>运行策略</h2>
+    <div class="muted">默认 privacy_first。未核验隐私云时不会自动走普通云。</div>
+    <div class="row">
+      <button data-mode="local_only">Local Only</button>
+      <button data-mode="privacy_first">Privacy First</button>
+      <button data-mode="explicit_cloud">Explicit Cloud</button>
+    </div>
+    <div id="modeState" class="muted" style="margin-top:8px"></div>
+  </div>
+
+  <div class="card">
+    <h2>数据边界</h2>
+    <table>
+      <tr><th>级别</th><th>内容</th><th>云端规则</th></tr>
+      <tr><td>L0</td><td>公开信息</td><td>可按策略发送</td></tr>
+      <tr><td>L1</td><td>普通工作内容</td><td>授权后可发送</td></tr>
+      <tr><td>L2</td><td>个人资料、商业文件</td><td>默认禁止，审批后才可发送</td></tr>
+      <tr><td>L3</td><td>密码、密钥、凭据</td><td><b>永不发送</b></td></tr>
+    </table>
+    <div id="privacyState" class="muted" style="margin-top:8px"></div>
+  </div>
+
+  <div class="card">
+    <h2>本机记忆</h2>
+    <div class="muted">导出会用 DPAPI 加密封存；删除会先导出加密备份，然后删除 live DB，需要重启 app。</div>
+    <div class="row">
+      <button id="exportBtn">加密导出</button>
+      <button id="deleteBtn" class="danger">删除 memory.db</button>
+    </div>
+    <pre id="out">尚未操作。</pre>
+  </div>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+async function token(kind) {
+  const r = await fetch('/api/approval/request', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({kind, detail:'privacy'})});
+  const d = await r.json().catch(()=>({}));
+  return r.ok ? (d.token || '') : '';
+}
+async function load() {
+  const r = await fetch('/api/privacy'); const d = await r.json();
+  document.querySelectorAll('button[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === d.mode));
+  $('#modeState').textContent = '当前：' + d.mode + ' · 网络：' + (d.online ? '在线' : '离线') + ' · ZDR：' + d.zdr;
+  $('#privacyState').textContent = '核验隐私云：' + (d.verified_privacy_cloud ? '有' : '无') + ' · DB：' + d.db;
+}
+document.querySelectorAll('button[data-mode]').forEach(b => b.onclick = async () => {
+  const r = await fetch('/api/privacy/mode', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({mode:b.dataset.mode})});
+  const d = await r.json().catch(()=>({}));
+  if (!r.ok) return alert(d.error || '切换失败');
+  await load();
+});
+$('#exportBtn').onclick = async () => {
+  const t = await token('privacy'); if (!t) return $('#out').textContent = '审批 token 申请失败（需桌面壳 nonce）';
+  const r = await fetch('/api/privacy/export', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({approval_token:t})});
+  $('#out').textContent = JSON.stringify(await r.json(), null, 2);
+};
+$('#deleteBtn').onclick = async () => {
+  if (!confirm('确定删除 memory.db？会先导出加密备份。')) return;
+  const t = await token('privacy'); if (!t) return $('#out').textContent = '审批 token 申请失败（需桌面壳 nonce）';
+  const r = await fetch('/api/privacy/delete', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({approval_token:t, confirm:'DELETE_MEMORY'})});
+  $('#out').textContent = JSON.stringify(await r.json(), null, 2);
+};
+load();
+</script>
+</body>
+</html>

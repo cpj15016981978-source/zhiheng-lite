@@ -87,6 +87,8 @@ from pai import writing as WR
 from pai import doc_index as DI
 from pai import writing_style as WST
 from pai import backup as BK
+from pai import privacy_mode as PM
+from pai import memory_privacy as MP
 from pai import mcp_client as MCPC
 from pai import browser as BROW
 from pai import desktop_control as DC
@@ -173,6 +175,7 @@ GATED_PREFIXES = (
     "/api/custom_models", "/api/models/", "/api/network/", "/api/desktop/",
     "/api/browser/", "/api/mcp/", "/api/code/", "/api/persona/",
     "/api/agents/", "/api/jobs/", "/api/workspaces/", "/api/memory_candidates/",
+    "/api/privacy/",
 )
 COORD_READ_ONLY = ("read_text", "list_dir", "summarize_file")
 
@@ -255,6 +258,7 @@ PAGES = {
     "/coordinator": "coordinator.html",
     "/security": "security.html", "/usage": "usage.html",
     "/audit": "audit.html", "/memory": "memory.html",
+    "/privacy": "privacy.html",
 }
 MAX_BODY = 64 * 1024          # 本机单人用；超限直接拒，免得一个烂请求吃掉内存
 
@@ -649,6 +653,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(500, {"error": "dashboard.html 缺失"})
             else:
                 self._send(200, self._html(body), "text/html; charset=utf-8")
+        elif self.path == "/favicon.ico":
+            try:
+                body = (M1_DIR / "zhiheng.ico").read_bytes()
+            except OSError:
+                body = b""
+            self._send(200, body, "image/x-icon")
         elif self.path.split("?", 1)[0] in PAGES:
             name = PAGES[self.path.split("?", 1)[0]]
             try:
@@ -1130,6 +1140,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, convs.load_from_messages(PF.current()))
         elif self.path == "/api/office/config":
             self._send(200, {"ok": True, "tasks": orch.office_tasks()})
+        elif self.path == "/api/privacy":
+            self._send(200, {"ok": True, **PM.status(),
+                             "db": str(PATHS.DATA_DIR / "memory.db"),
+                             "data_levels": {
+                                 "L0": "public", "L1": "work",
+                                 "L2": "personal/commercial", "L3": "credentials"}})
         elif self.path == "/api/memory/health":
             try:
                 self._send(200, mem.health(convs, PF.current()))
@@ -1362,6 +1378,33 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(400, {"error": "没内容"})
                     return
                 self._sse_chat(text[:4000], model=payload.get("model") or None)
+                return
+            if self.path == "/api/privacy/mode":
+                try:
+                    self._send(200, {"ok": True, **PM.set_mode(payload.get("mode"))})
+                except ValueError as exc:
+                    self._send(400, {"ok": False, "error": str(exc)})
+                return
+            if self.path == "/api/privacy/export":
+                if not self._approval_ok(payload, "privacy"):
+                    self._send(403, {"ok": False, "error": "需要隐私导出审批 token"})
+                    return
+                try:
+                    self._send(200, {"ok": True, **MP.export_encrypted()})
+                except Exception as exc:
+                    self._send(500, {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)})
+                return
+            if self.path == "/api/privacy/delete":
+                if not self._approval_ok(payload, "privacy"):
+                    self._send(403, {"ok": False, "error": "需要删除审批 token"})
+                    return
+                if str(payload.get("confirm") or "") != "DELETE_MEMORY":
+                    self._send(400, {"ok": False, "error": "confirm must be DELETE_MEMORY"})
+                    return
+                try:
+                    self._send(200, MP.delete_memory_db())
+                except Exception as exc:
+                    self._send(500, {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)})
                 return
             if self.path == "/api/memory/auto":
                 try:
