@@ -13,7 +13,7 @@ if (-not $PythonSrc -or -not (Test-Path $PythonSrc)) { throw '缺少 Python 源�
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $App = Join-Path $Out 'app'
 New-Item -ItemType Directory -Force -Path $App | Out-Null
-$Exclude = @('data', '.git', '__pycache__', 'python', 'install.log', 'ZhihengPackage')
+$Exclude = @('data', '.git', '__pycache__', 'python', 'install.log', 'ZhihengPackage', 'evolution-lab', 'workspace', 'reports')
 robocopy $Repo $App /E /XD $Exclude /XF *.bak /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "复制程序失败：$LASTEXITCODE" }
 $Py = Join-Path $Out 'python'
