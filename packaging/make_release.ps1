@@ -43,7 +43,8 @@ Get-ChildItem $App -Recurse -File | Sort-Object FullName | ForEach-Object {
     bytes = $_.Length
   }
 }
-$Manifest | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $Out 'RELEASE.json') -Encoding utf8
+$jsonText = $Manifest | ConvertTo-Json -Depth 5
+[System.IO.File]::WriteAllText((Join-Path $Out 'RELEASE.json'), $jsonText, (New-Object System.Text.UTF8Encoding($false)))
 
 $Zip = Join-Path $Out ("zhiheng-$Version.zip")
 Compress-Archive -Path (Join-Path $App '*') -DestinationPath $Zip -Force
