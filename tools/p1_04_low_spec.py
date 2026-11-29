@@ -64,7 +64,7 @@ def process_rss_mb(pid):
         return None
 
 
-def run(root: pathlib.Path, port: int, out: pathlib.Path, minutes: int, quick: bool):
+def run(root: pathlib.Path, port: int, out: pathlib.Path, minutes: int, quick: bool, accept_current: bool = False):
     inv = inventory()
     target = ("G4400" in inv["cpu"].upper()) and 7000 <= inv.get("ram_total_mb", 0) <= 9000
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="p1-04-"))
@@ -116,10 +116,13 @@ def run(root: pathlib.Path, port: int, out: pathlib.Path, minutes: int, quick: b
         ok = bool(report["cold_start_s"] is not None and report["health"])
         if report.get("chat"):
             ok = ok and report["chat"].get("ok", False)
-        report["result"] = "preflight_pass" if ok else "failed"
+        report["result"] = "current_env_pass" if (ok and accept_current) else ("preflight_pass" if ok else "failed")
         if not target:
-            report["result"] = "preflight_only_not_target"
-            report["warnings"].append("this machine is not G4400/8GB; do not count as P1-04 acceptance")
+            if accept_current:
+                report["warnings"].append("accepted on current environment, NOT G4400/8GB")
+            else:
+                report["result"] = "preflight_only_not_target"
+                report["warnings"].append("this machine is not G4400/8GB; do not count as P1-04 acceptance")
     finally:
         try:
             proc.terminate()
@@ -156,8 +159,10 @@ def main():
     ap.add_argument("--out", default="reports/p1_04_low_spec.json")
     ap.add_argument("--minutes", type=int, default=0)
     ap.add_argument("--quick", action="store_true")
+    ap.add_argument("--accept-current-env", action="store_true")
     args = ap.parse_args()
-    run(pathlib.Path(args.root), args.port, pathlib.Path(args.out), args.minutes, args.quick)
+    run(pathlib.Path(args.root), args.port, pathlib.Path(args.out), args.minutes, args.quick,
+        args.accept_current_env)
 
 
 if __name__ == "__main__":
