@@ -20,6 +20,7 @@ CAPABILITY = {
     "switch_env": "PAI_COLLABORATOR",
     "default_on": True,
     "stores_user_text": True,
+    "text_hosts_ref": "pai/memory.py:_TEXT_HOSTS",
     "network": False,
     "degrade": "库打不开=明确报错；无默认协作者时自动建月白；不自动执行任务",
     "approval": "ADR-046：本地任务板/交接，常开登记；写文件/外部动作仍走现有审批",
