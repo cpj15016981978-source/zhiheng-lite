@@ -90,6 +90,7 @@ from pai import backup as BK
 from pai import privacy_mode as PM
 from pai import memory_privacy as MP
 from pai import collaborator as COLLAB
+from pai import capability_registry as CR
 from pai import mcp_client as MCPC
 from pai import browser as BROW
 from pai import desktop_control as DC
@@ -260,6 +261,7 @@ PAGES = {
     "/security": "security.html", "/usage": "usage.html",
     "/audit": "audit.html", "/memory": "memory.html",
     "/privacy": "privacy.html", "/collaborator": "collaborator.html",
+    "/capabilities": "capabilities.html",
 }
 MAX_BODY = 64 * 1024          # 本机单人用；超限直接拒，免得一个烂请求吃掉内存
 
@@ -1149,6 +1151,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, convs.load_from_messages(PF.current()))
         elif self.path == "/api/office/config":
             self._send(200, {"ok": True, "tasks": orch.office_tasks()})
+        elif self.path == "/api/capabilities":
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            self._send(200, {"ok": True, **CR.overview(),
+                             "filter": {"kind": str((q.get("kind") or [""])[0]),
+                                        "q": str((q.get("q") or [""])[0])}})
         elif self.path == "/api/collaborator":
             self._send(200, {"ok": True, **_collab().list()})
         elif self.path == "/api/privacy":

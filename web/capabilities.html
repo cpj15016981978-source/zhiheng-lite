@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>知衡 · 能力登记</title>
+<style>
+:root{--bg:#0b141a;--panel:#101e27;--line:#223440;--text:#e6f0f6;--muted:#8fa6b6;--accent:#43d1b1;--warn:#ffb86b;--bad:#ff8d8d}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.6 "Microsoft YaHei",system-ui,sans-serif}
+header{display:flex;align-items:center;gap:12px;padding:14px 20px;border-bottom:1px solid var(--line)}h1{font-size:17px;margin:0}header a{margin-left:auto;color:var(--accent);text-decoration:none}
+main{max-width:1150px;margin:0 auto;padding:18px}.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:14px}
+h2{font-size:15px;margin:0 0 8px}.muted{color:var(--muted);font-size:12px}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}
+input,select,button{font:inherit;border:1px solid var(--line);border-radius:8px;background:#0b1820;color:var(--text);padding:8px 10px}
+button{background:var(--accent);color:#06231d;border:0;font-weight:700;cursor:pointer}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:10px;margin-top:12px}
+.card2{background:#0b1820;border:1px solid var(--line);border-radius:10px;padding:10px}
+.card2 b{display:block}.tag{display:inline-block;border:1px solid var(--line);border-radius:99px;padding:1px 7px;font-size:11px;margin:2px 4px 0 0;color:var(--muted)}
+.high{color:var(--bad)}.medium{color:var(--warn)}.low{color:var(--accent)}
+pre{white-space:pre-wrap;background:#0b1820;border:1px solid var(--line);border-radius:8px;padding:10px;font-size:12px;max-height:260px;overflow:auto}
+</style>
+</head>
+<body>
+<header><h1>能力登记</h1><span class="muted">核心 CAPABILITY + 技能 · 只读</span><a href="/chat">回聊天</a></header>
+<main>
+  <div class="card">
+    <h2>概览</h2>
+    <div id="summary" class="muted"></div>
+    <div class="row"><input id="q" placeholder="搜索能力 / 技能 / 来源" style="flex:1;min-width:220px"><select id="kind"><option value="">全部</option><option value="module">模块</option><option value="skill">技能</option></select><button id="go">搜索</button></div>
+  </div>
+  <div class="card">
+    <h2>能力卡</h2>
+    <div class="grid" id="cards"></div>
+  </div>
+  <div class="card"><h2>详情</h2><pre id="detail">点击一张卡。</pre></div>
+</main>
+<script>
+const $=s=>document.querySelector(s);
+let all=[];
+function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+async function load(){
+  const r=await fetch('/api/capabilities'); const d=await r.json(); all=d.cards||[];
+  $('#summary').textContent=`共 ${d.total} 项 · 模块 ${d.modules} · 技能 ${d.skills} · 出网 ${d.network} · 存原文 ${d.stores_user_text}`;
+  render(all);
+}
+function render(list){
+  $('#cards').innerHTML=list.map(c=>`<div class="card2"><b>${esc(c.name)}</b><div class="muted">${esc(c.id)} · ${esc(c.kind)}</div><div><span class="tag ${esc(c.risk)}">${esc(c.risk)}</span><span class="tag">${c.network?'联网':'本地'}</span><span class="tag">${c.stores_user_text?'存原文':'不存原文'}</span></div><div class="muted" style="margin-top:6px">${esc(c.source)}</div><button class="ghost" data-id="${esc(c.id)}">详情</button></div>`).join('')||'<div class="muted">没有命中</div>';
+  document.querySelectorAll('button[data-id]').forEach(b=>b.onclick=()=>{const c=all.find(x=>x.id===b.dataset.id);$('#detail').textContent=JSON.stringify(c,null,2);});
+}
+$('#go').onclick=async()=>{const q=$('#q').value.trim(),k=$('#kind').value;const r=await fetch('/api/capabilities?q='+encodeURIComponent(q)+'&kind='+encodeURIComponent(k));const d=await r.json();render(d.cards||[]);};
+$('#q').onkeydown=e=>{if(e.key==='Enter')$('#go').click();};
+load();
+</script>
+</body>
+</html>
