@@ -7,11 +7,12 @@
 --------
 - 顺序协调者：`/coordinator`；目标拆步、每步审批执行、结果留痕。
 - 本地 OpenAI 兼容口：`POST /v1/chat/completions`、`GET /v1/models`、`GET /v1/status`，仅回环；标准客户端可直接接 `http://127.0.0.1:8753`。
-- 推荐启动：双击 `start.bat`（ASCII 文件名，zipball 下载不会乱码）；接真实模型用 `start-live.bat`，双模型用 `start-dual.bat`。
+- 推荐启动：需要高风险动作/原生确认时双击 `start-desktop.bat`；只读使用可用 `start.bat`（ASCII 文件名，zipball 下载不会乱码）。
+- 直接运行 `webapp.py`/`start.bat` 时，页面不会获得桌面壳 nonce，高风险审批会被拒绝；`PAI_DEV_INSECURE=1` 只给本机测试，不要日常开。
 - 独立窗口：双击 `start-window.bat`，用 Edge/Chrome 的 `--app` 打开，无地址栏；本质仍是本地网页窗口。
 - 原生桌面壳：双击 `start-desktop.bat`，用 pywebview/WebView2 打开；支持深/浅主题、托盘、`--install-autostart`。
 - 协调者拆步默认用 `PAI_COORD_MODEL`（默认 `ollama:qwen3-4b-instruct:latest`，不可用回退默认模型）。
-- 本地 `/v1` 默认要求 `Authorization: Bearer <key>`；key 存在 `%LOCALAPPDATA%\Zhiheng\data\local_api_key`，可用 `PAI_LOCAL_API_REQUIRE_KEY=0` 关闭。
+- 本地 `/v1` 默认要求 `Authorization: Bearer <key>`；key 在 Windows 上用 DPAPI 加密存为 `%LOCALAPPDATA%\Zhiheng\data\local_api_key.enc`，可用 `PAI_LOCAL_API_REQUIRE_KEY=0` 关闭。
 - 桌面壳启动时 nonce 只在壳进程内存，不写进 HTML；高风险动作在桌面壳里弹系统确认。
 - 启动门禁 `preflight` 失败时改为警告并继续降级启动，不再直接卡住双击入口。
 - 仅支持 Windows。代码使用 DPAPI、WINFUNCTYPE、PowerShell、注册表等 Windows 能力。
@@ -41,7 +42,7 @@ Phase5.6 再证【它会看脸色（但只当估计）+ 两轮之间是同一个
 ------------------------------------------------------------------------------
     v1.2.0-dev 2026-11-26  产品化阶段 1：审批 nonce/空 id/token 不落盘、低配资源闸、
                            分级启动、规划→执行→文件审批→自我检查、Apache-2.0、
-                           ASCII 启动器、静态页面路由表、全量 1432 测 OK。
+                           ASCII 启动器、静态页面路由表、全量 1470 测 OK。
     v0.46  2026-10-22  ★它长了一只耳朵（X6 落地 1a：命令级语音输入，454 → 478 测，ADR-048）。
                        你点的是「命令级零依赖」，所以只做了这一条：不装任何东西、不联网，
                        用的还是 Windows 自带那套 System.Speech —— 和"说"同一个后端，方向反过来。
