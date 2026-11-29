@@ -17,7 +17,7 @@ try:
 except Exception:
     sync_playwright = None
 
-PAGES = ("chat", "files", "memory", "coordinator", "privacy")
+PAGES = ("chat", "files", "memory", "coordinator", "privacy", "collaborator")
 
 
 def collect_tree(page):
@@ -60,6 +60,7 @@ def check_page(page, name, out_dir, base_url, mode):
     errors = []
     page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
     page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("response", lambda r: errors.append("%d %s" % (r.status, r.url)) if r.status >= 400 else None)
     page.goto(base_url.rstrip("/") + "/" + name, wait_until="domcontentloaded", timeout=20000)
     page.wait_for_timeout(800)
     shot = out_dir / (name + ".png")

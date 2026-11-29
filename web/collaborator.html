@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>知衡 · 虚拟协作者</title>
+<style>
+:root{--bg:#0b141a;--panel:#101e27;--line:#223440;--text:#e6f0f6;--muted:#8fa6b6;--accent:#43d1b1;--warn:#ffb86b;--bad:#ff8d8d}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.6 "Microsoft YaHei",system-ui,sans-serif}
+header{display:flex;gap:12px;align-items:center;padding:14px 20px;border-bottom:1px solid var(--line)}h1{font-size:17px;margin:0}header a{margin-left:auto;color:var(--accent);text-decoration:none}
+main{max-width:1100px;margin:0 auto;padding:18px}.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:14px}
+h2{font-size:15px;margin:0 0 8px}.muted{color:var(--muted);font-size:12px}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}
+input,textarea,select,button{font:inherit;border:1px solid var(--line);border-radius:8px;background:#0b1820;color:var(--text);padding:8px 10px}
+input,textarea{width:100%}textarea{min-height:60px}button{background:var(--accent);color:#06231d;border:0;font-weight:700;cursor:pointer}
+button.ghost{background:transparent;border:1px solid var(--line);color:var(--accent)}
+.task{border-bottom:1px solid var(--line);padding:8px 0}.task b{display:block}.badge{font-size:11px;border:1px solid var(--line);border-radius:99px;padding:1px 7px;margin-left:6px;color:var(--muted)}
+pre{white-space:pre-wrap;background:#0b1820;border:1px solid var(--line);border-radius:8px;padding:10px;font-size:12px}
+</style>
+</head>
+<body>
+<header><h1>虚拟协作者</h1><span class="muted">角色卡 · 任务板 · 交接 · 只读记忆搜索</span><a href="/chat">回聊天</a></header>
+<main>
+  <div class="card"><h2>角色卡</h2><div id="roles" class="muted"></div><div class="muted">边界：不自动执行、不自动批准、不写文件、不共享私人记忆。</div></div>
+  <div class="card"><h2>任务板</h2><div id="tasks"></div>
+    <div class="row"><input id="title" placeholder="新任务标题" style="flex:1;min-width:220px"><select id="prio"><option>normal</option><option>high</option><option>low</option></select><button id="addTask">加入</button></div>
+  </div>
+  <div class="card"><h2>交接笔记</h2><div id="handoffs" class="muted"></div>
+    <div class="row" style="display:block"><input id="summary" placeholder="摘要（做了什么）"><textarea id="done" placeholder="已完成"></textarea><textarea id="next" placeholder="下一步"></textarea><textarea id="evidence" placeholder="证据（命令/文件/测试）"></textarea><button id="addHandoff">记录交接</button></div>
+  </div>
+  <div class="card"><h2>记忆搜索</h2><div class="row"><input id="mq" placeholder="搜索本地记忆" style="flex:1"><button id="msearch" class="ghost">搜索</button></div><pre id="mout">只读。</pre></div>
+</main>
+<script>
+const $=s=>document.querySelector(s);
+const st={collaborators:[],tasks:[],handoffs:[]};
+function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+async function load(){
+  const r=await fetch('/api/collaborator'); const d=await r.json(); Object.assign(st,d);
+  $('#roles').innerHTML=st.collaborators.map(c=>`<div><b>${esc(c.name)}</b> · ${esc(c.role)}<br><span class="muted">能力：${esc((c.scopes||[]).join(' / '))}</span><br><span class="muted">边界：${esc((c.boundaries||[]).join(' / '))}</span></div>`).join('')||'无';
+  $('#tasks').innerHTML=st.tasks.map(t=>`<div class="task"><b>${esc(t.title)} <span class="badge">${esc(t.status)}</span><span class="badge">${esc(t.priority)}</span></b><span class="muted">${esc(t.owner)} · #${t.id} · ${esc(t.updated_at)}</span><div class="row"><select data-task="${t.id}"><option ${t.status==='todo'?'selected':''}>todo</option><option ${t.status==='doing'?'selected':''}>doing</option><option ${t.status==='blocked'?'selected':''}>blocked</option><option ${t.status==='done'?'selected':''}>done</option></select></div></div>`).join('')||'<div class="muted">暂无任务</div>';
+  document.querySelectorAll('select[data-task]').forEach(s=>s.onchange=async()=>{
+    await fetch('/api/collaborator/task/update',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:Number(s.dataset.task),status:s.value})}); await load();
+  });
+  $('#handoffs').innerHTML=st.handoffs.map(h=>`<div class="task"><b>${esc(h.summary)}</b><div class="muted">${esc(h.done)} → ${esc(h.next_step)}</div><div class="muted">${esc(h.content_sha256.slice(0,12))} · ${esc(h.created_at)}</div></div>`).join('')||'暂无交接';
+}
+$('#addTask').onclick=async()=>{const title=$('#title').value.trim();if(!title)return;const r=await fetch('/api/collaborator/task',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title,priority:$('#prio').value})});const d=await r.json();if(!r.ok)return alert(d.error||'失败');$('#title').value='';await load();};
+$('#addHandoff').onclick=async()=>{const summary=$('#summary').value.trim();if(!summary)return;const r=await fetch('/api/collaborator/handoff',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({summary,done:$('#done').value,next_step:$('#next').value,evidence:$('#evidence').value})});const d=await r.json();if(!r.ok)return alert(d.error||'失败');$('#summary').value='';$('#done').value='';$('#next').value='';$('#evidence').value='';await load();};
+$('#msearch').onclick=async()=>{const q=$('#mq').value.trim();if(!q)return;const r=await fetch('/api/memory/search?q='+encodeURIComponent(q));const d=await r.json();$('#mout').textContent=JSON.stringify(d,null,2).slice(0,4000);};
+load();
+</script>
+</body>
+</html>

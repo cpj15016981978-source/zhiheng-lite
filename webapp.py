@@ -89,6 +89,7 @@ from pai import writing_style as WST
 from pai import backup as BK
 from pai import privacy_mode as PM
 from pai import memory_privacy as MP
+from pai import collaborator as COLLAB
 from pai import mcp_client as MCPC
 from pai import browser as BROW
 from pai import desktop_control as DC
@@ -175,7 +176,7 @@ GATED_PREFIXES = (
     "/api/custom_models", "/api/models/", "/api/network/", "/api/desktop/",
     "/api/browser/", "/api/mcp/", "/api/code/", "/api/persona/",
     "/api/agents/", "/api/jobs/", "/api/workspaces/", "/api/memory_candidates/",
-    "/api/privacy/",
+    "/api/privacy/", "/api/collaborator/",
 )
 COORD_READ_ONLY = ("read_text", "list_dir", "summarize_file")
 
@@ -258,11 +259,19 @@ PAGES = {
     "/coordinator": "coordinator.html",
     "/security": "security.html", "/usage": "usage.html",
     "/audit": "audit.html", "/memory": "memory.html",
-    "/privacy": "privacy.html",
+    "/privacy": "privacy.html", "/collaborator": "collaborator.html",
 }
 MAX_BODY = 64 * 1024          # 本机单人用；超限直接拒，免得一个烂请求吃掉内存
 
 mem = None                    # 单进程共享；模型生成由 _GEN_LOCK 串行
+_collab_store = None
+
+
+def _collab():
+    global _collab_store
+    if _collab_store is None:
+        _collab_store = COLLAB.CollaboratorStore(DB)
+    return _collab_store
 orch = None
 tasks = None
 skills = None
@@ -1140,6 +1149,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, convs.load_from_messages(PF.current()))
         elif self.path == "/api/office/config":
             self._send(200, {"ok": True, "tasks": orch.office_tasks()})
+        elif self.path == "/api/collaborator":
+            self._send(200, {"ok": True, **_collab().list()})
         elif self.path == "/api/privacy":
             self._send(200, {"ok": True, **PM.status(),
                              "db": str(PATHS.DATA_DIR / "memory.db"),
@@ -1378,6 +1389,35 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(400, {"error": "没内容"})
                     return
                 self._sse_chat(text[:4000], model=payload.get("model") or None)
+                return
+            if self.path == "/api/collaborator/task":
+                try:
+                    out = _collab().create_task(payload.get("title"), payload.get("owner"),
+                                                payload.get("priority"), payload.get("notes"))
+                    EG.audit("collab_task", "low", "allow", "task", str(out.get("id")))
+                    self._send(200, out)
+                except Exception as exc:
+                    self._send(400, {"ok": False, "error": str(exc)})
+                return
+            if self.path == "/api/collaborator/task/update":
+                try:
+                    out = _collab().update_task(payload.get("id"),
+                                                payload.get("status"), payload.get("priority"),
+                                                payload.get("notes"))
+                    EG.audit("collab_task_update", "low", "allow", "task", str(payload.get("id")))
+                    self._send(200, out)
+                except Exception as exc:
+                    self._send(400, {"ok": False, "error": str(exc)})
+                return
+            if self.path == "/api/collaborator/handoff":
+                try:
+                    out = _collab().add_handoff(payload.get("summary"), payload.get("done"),
+                                                payload.get("next_step"), payload.get("evidence"),
+                                                payload.get("task_id"))
+                    EG.audit("collab_handoff", "low", "allow", "handoff", str(out.get("id")))
+                    self._send(200, out)
+                except Exception as exc:
+                    self._send(400, {"ok": False, "error": str(exc)})
                 return
             if self.path == "/api/privacy/mode":
                 try:

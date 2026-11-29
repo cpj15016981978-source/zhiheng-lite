@@ -95,7 +95,7 @@ async function loadGraph(){
     c.setAttribute('fill',n.kind==='subject'?'#43d1b1':'#ffb86b');svg.appendChild(c);
     const t=document.createElementNS(ns,'text');
     t.setAttribute('x',p.x+17);t.setAttribute('y',p.y+4);t.setAttribute('fill','#e6f0f6');t.setAttribute('font-size','11');
-    t.textContent=n.label;svg.appendChild(t);
+    const label=String(n.label||''); t.textContent=label.length>18?label.slice(0,18)+'…':label; svg.appendChild(t);
   });
 }
 async function autoMemory(){
