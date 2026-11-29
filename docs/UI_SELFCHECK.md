@@ -11,6 +11,21 @@
 /coordinator
 ```
 
+## 一鍵腳本
+
+```powershell
+python tools/ui_selfcheck.py --base-url http://127.0.0.1:8753 --mode all
+```
+
+模式：
+
+```text
+snap    截图
+tree    DOM 元素树 -> tree_<page>.json
+script  安全交互（搜索/勾选，不发送/不审批/不删除）
+all     三件套
+```
+
 ## 每次檢查
 
 ```text

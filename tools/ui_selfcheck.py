@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Repeatable UI self-check for the Knowledge app.
+"""Repeatable UI self-check: --snap, --tree, --script.
 
-Requires Playwright (dev-only; not an app runtime dependency):
+Requires Playwright (dev-only):
   pip install playwright
-  python tools/ui_selfcheck.py --base-url http://127.0.0.1:8753
+  python tools/ui_selfcheck.py --base-url http://127.0.0.1:8753 --mode all
 """
 from __future__ import annotations
 
@@ -20,16 +20,51 @@ except Exception:
 PAGES = ("chat", "files", "memory", "coordinator", "privacy")
 
 
-def check_page(page, name, out_dir, base_url):
-    url = ""
+def collect_tree(page):
+    return page.evaluate("""() => {
+      const out = [];
+      const walk = (el, depth) => {
+        if (out.length > 350 || !el) return;
+        if (['SCRIPT','STYLE','NOSCRIPT'].includes(el.tagName)) return;
+        const text = (el.childElementCount === 0 ? (el.innerText || '') : '').trim().slice(0, 80);
+        out.push({depth, tag: el.tagName.toLowerCase(), id: el.id || '',
+                  role: el.getAttribute('role') || '', aria: el.getAttribute('aria-label') || '',
+                  text});
+        for (const c of el.children) walk(c, depth + 1);
+      };
+      walk(document.body, 0);
+      return out;
+    }""")
+
+
+def run_script(page, name):
+    """Safe interactions only; no sends, submits, approvals or deletes."""
+    try:
+        if name == "chat":
+            page.locator("#showArchived").check(timeout=3000)
+            page.locator("#sessionSearch").fill("selfcheck", timeout=3000)
+            page.locator("#sessionSearch").fill("", timeout=3000)
+        elif name == "memory":
+            page.locator("#q").fill("selfcheck", timeout=3000)
+            page.locator("#q").fill("", timeout=3000)
+        elif name == "coordinator":
+            loc = page.locator("input,textarea").first
+            loc.fill("selfcheck", timeout=3000)
+            loc.fill("", timeout=3000)
+        return {"ok": True, "page": name}
+    except Exception as exc:
+        return {"ok": False, "page": name, "error": "%s: %s" % (type(exc).__name__, exc)}
+
+
+def check_page(page, name, out_dir, base_url, mode):
     errors = []
     page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.goto(base_url.rstrip("/") + "/" + name, wait_until="domcontentloaded", timeout=20000)
     page.wait_for_timeout(800)
-    url = page.url
     shot = out_dir / (name + ".png")
-    page.screenshot(path=str(shot), full_page=False)
+    if mode in ("all", "snap"):
+        page.screenshot(path=str(shot), full_page=False)
     info = page.evaluate("""() => {
       const over = [...document.querySelectorAll('*')].filter(el => {
         const r = el.getBoundingClientRect();
@@ -49,18 +84,30 @@ def check_page(page, name, out_dir, base_url):
         innerWidth: innerWidth
       };
     }""")
-    info.update({"page": name, "url": url, "screenshot": str(shot),
+    tree_file = None
+    tree = None
+    if mode in ("all", "tree"):
+        tree = collect_tree(page)
+        tree_file = out_dir / ("tree_%s.json" % name)
+        tree_file.write_text(json.dumps(tree, ensure_ascii=False, indent=2), encoding="utf-8")
+    script = None
+    if mode in ("all", "script"):
+        script = run_script(page, name)
+    info.update({"page": name, "url": page.url, "screenshot": str(shot),
+                 "tree": str(tree_file) if tree_file else None,
+                 "tree_nodes": len(tree or []), "script": script,
                  "console_errors": errors[:10]})
-    info["ok"] = not info["overflow"] and not errors and (
-        info["userActivity"] == 0 if name == "chat" else True)
+    info["ok"] = (not info["overflow"] and not errors and
+                  (info["userActivity"] == 0 if name == "chat" else True) and
+                  (script is None or script.get("ok") is True))
     return info
-
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base-url", default="http://127.0.0.1:8753")
     ap.add_argument("--out", default="reports/ui_selfcheck")
+    ap.add_argument("--mode", choices=("all", "snap", "tree", "script"), default="all")
     ap.add_argument("--headed", action="store_true")
     ap.add_argument("--channel", default="msedge")
     args = ap.parse_args()
@@ -76,24 +123,26 @@ def main():
         page = ctx.new_page()
         for name in PAGES:
             try:
-                row = check_page(page, name, out_dir, args.base_url)
+                row = check_page(page, name, out_dir, args.base_url, args.mode)
             except Exception as exc:
                 row = {"page": name, "ok": False, "error": "%s: %s" % (type(exc).__name__, exc)}
             rows.append(row)
             print("%s %s" % (name, "OK" if row.get("ok") else "FAIL"), flush=True)
         browser.close()
-    report = {"base_url": args.base_url, "pages": rows,
+    report = {"base_url": args.base_url, "mode": args.mode, "pages": rows,
               "passed": sum(1 for r in rows if r.get("ok")), "total": len(rows)}
     (out_dir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    lines = ["# UI self-check", "", "Base: `%s`" % args.base_url, "",
-             "| Page | OK | Overflow | Console | Screenshot |", "|---|---:|---:|---|---|"]
+    lines = ["# UI self-check", "", "Base: `%s`  Mode: `%s`" % (args.base_url, args.mode), "",
+             "| Page | OK | Overflow | Console | Tree | Script | Screenshot |",
+             "|---|---:|---:|---:|---:|---|---|"]
     for r in rows:
-        lines.append("| %s | %s | %d | %d | %s |" % (
+        lines.append("| %s | %s | %d | %d | %s | %s | %s |" % (
             r["page"], r.get("ok"), len(r.get("overflow") or []),
-            len(r.get("console_errors") or []), r.get("screenshot", "")))
+            len(r.get("console_errors") or []), r.get("tree_nodes", 0),
+            (r.get("script") or {}).get("ok", "-"), r.get("screenshot", "")))
     (out_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(json.dumps({"passed": report["passed"], "total": report["total"],
-                      "out": str(out_dir)}, ensure_ascii=False))
+                      "out": str(out_dir), "mode": args.mode}, ensure_ascii=False))
     return 0 if report["passed"] == report["total"] else 1
 
 
