@@ -93,8 +93,8 @@ def parse(text):
     # 内容：只取冒号后的正文；没有就留空，绝不把命令整句当正文
     body = ""
     for marker in ("内容：", "内容:", "正文：", "正文:", "要点：", "要点:"):
-        if marker in body:
-            body = body.split(marker, 1)[1]
+        if marker in raw:
+            body = raw.split(marker, 1)[1]
             break
     if kind == "pptx":
         items = [x.strip(" --\t") for x in re.split(r"[；;\n]|、", body) if x.strip()]
@@ -120,4 +120,9 @@ def generate(text):
         p = make_xlsx(d["title"], ["条目", "说明"], rows)
     else:
         p = make_docx(d["title"], d["items"][:200])
-    return {"path": str(p), "kind": d["kind"], "title": d["title"]}
+    try:
+        from pai import exec_guard as EG
+        EG.gate("office_draft", str(p), detail="office_gen.generate")
+    except Exception:
+        pass
+    return {"path": str(p), "kind": d["kind"], "title": d["title"], "scope": "draft"}

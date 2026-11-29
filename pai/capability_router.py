@@ -98,7 +98,11 @@ def _fmt_brief():
     return p[0].read_text(encoding="utf-8", errors="replace")[:4000]
 
 
-def dispatch(text, mem=None):
+class ApprovalRequired(RuntimeError):
+    pass
+
+
+def dispatch(text, mem=None, target=None):
     cap = route(text)
     if not cap:
         return None
@@ -106,6 +110,10 @@ def dispatch(text, mem=None):
         if cap["name"] == "abstain":
             body = _ask(cap)
         elif cap["name"] == "office":
+            # The router may only produce a draft in the fixed output directory.
+            # Formal workspace writes stay behind /files approval and never come here.
+            if target not in (None, "", "draft"):
+                raise ApprovalRequired("Office 正式写入必须走 /files 审批")
             from pai import office_gen as OG
             r = OG.generate(cap["query"])
             body = "已生成：\n%s\n类型：%s\n标题：%s" % (r["path"], r["kind"], r["title"])
@@ -136,6 +144,12 @@ def dispatch(text, mem=None):
                 body = "\n".join(FT.list_files(rel)) or "工作区为空"
         else:
             return None
+    except ApprovalRequired:
+        return {"response": "需要审批：Office 正式写入必须走 /files 审批；路由器只产生临时草稿。",
+                "needs_approval": True, "trace": {
+                    "capability": cap["name"], "capability_query": cap["query"],
+                    "capability_confidence": cap.get("confidence"),
+                    "capability_reason": cap.get("reason"), "approval": "files"}}
     except Exception as e:
         body = "能力执行失败：%s: %s" % (type(e).__name__, e)
     return {"response": body, "trace": {
@@ -148,17 +162,19 @@ def dispatch(text, mem=None):
 
 
 def compose(text):
-    """Return a safe multi-capability plan; execution of write steps needs approval."""
+    """Return a safe multi-capability plan; only draft output is allowed here."""
     hits = _hits(text)
     names = [h["name"] for h in hits]
     if len(names) < 2:
         return None
     if "memory" in names and "office" in names:
         return {"plan": "memory->office", "steps": ["memory", "office"],
-                "requires_approval": True, "reason": "先查记忆，再生成文档；写文件需审批",
+                "scope": "draft", "requires_approval": False,
+                "reason": "先查记忆，再生成临时草稿；正式 workspace 写入仍走 /files 审批",
                 "hits": hits}
     if "files" in names and "office" in names:
         return {"plan": "files->office", "steps": ["files", "office"],
-                "requires_approval": True, "reason": "先读工作区，再生成文档；写文件需审批",
+                "scope": "draft", "requires_approval": False,
+                "reason": "先读工作区，再生成临时草稿；正式 workspace 写入仍走 /files 审批",
                 "hits": hits}
     return None

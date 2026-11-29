@@ -12,7 +12,7 @@ Virtual Collaborator：/collaborator，角色卡/任务板/交接笔记
 Privacy 面板：/privacy，模式/L0-L3/加密导出/删除
 UI self-check：7 页，--snap / --tree / --script
 Capability Router：route metadata 移入 registry
-组合计划：memory→office / files→office，写文件需审批
+组合计划：memory→office / files→office；router 只允许 draft，正式写入需 /files 审批
 ```
 
 ## 质量
@@ -37,6 +37,13 @@ install.bat → %LOCALAPPDATA%\Programs\Zhiheng
 内置 runtime 启动
 health 200 / 1.2.0-dev
 卸载后目录消失
+```
+
+## P0 修正（2026-11-29）
+
+```text
+Office 正文解析：body 初始化 bug 已修，DOCX/PPTX/XLSX 回读正文通过
+Office 路由审批：router 正式写入返回 needs_approval，不再直接写
 ```
 
 ## 已知问题

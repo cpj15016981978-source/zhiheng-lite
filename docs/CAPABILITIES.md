@@ -54,6 +54,6 @@ risk
 ## Router / composition / eval
 
 - `capability_router._hits` now reads `ROUTE_RULES` from this registry.
-- `capability_router.compose()` returns safe plans: `memory->office`, `files->office`.
-- Write plans carry `requires_approval=True`; no auto-execution.
-- `tools/capability_eval.py`: 10 cases, route 90%, composition 100%, 2 approval plans, cost 0.
+- `capability_router.compose()` returns safe draft plans: `memory->office`, `files->office`; formal workspace writes are rejected with `needs_approval`.
+- Draft plans carry `scope=draft` / `requires_approval=False`; only draft output is allowed.
+- `tools/capability_eval.py`: 10 cases, route 90%, composition 100%, 0 approval plans (draft-only), cost 0.
