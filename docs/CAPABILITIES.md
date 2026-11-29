@@ -49,3 +49,11 @@ risk
 ## 下一步
 
 把 router 从硬编码正则逐步接到 registry，但高风险的网络/写文件能力仍由现有审批控制。
+
+
+## Router / composition / eval
+
+- `capability_router._hits` now reads `ROUTE_RULES` from this registry.
+- `capability_router.compose()` returns safe plans: `memory->office`, `files->office`.
+- Write plans carry `requires_approval=True`; no auto-execution.
+- `tools/capability_eval.py`: 10 cases, route 90%, composition 100%, 2 approval plans, cost 0.

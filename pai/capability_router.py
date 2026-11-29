@@ -25,23 +25,9 @@ FILES = re.compile(r"(列文件|列目录|看看工作区|读文件|打开文件
 
 
 def _hits(q):
-    hits = []
-    if OFFICE.search(q) and not QUESTION.search(q):
-        hits.append({"name": "office", "query": q, "confidence": 0.88,
-                     "reason": "明确要求生成 Word/PPT/Excel"})
-    if BRIEF.search(q):
-        hits.append({"name": "brief", "query": q, "confidence": 0.92,
-                     "reason": "明确问今日简报"})
-    if MEMORY.search(q):
-        hits.append({"name": "memory", "query": q, "confidence": 0.90,
-                     "reason": "明确查记忆"})
-    if ROI.search(q):
-        hits.append({"name": "roi", "query": q, "confidence": 0.85,
-                     "reason": "明确问时间账本"})
-    if FILES.search(q):
-        hits.append({"name": "files", "query": q, "confidence": 0.86,
-                     "reason": "明确操作工作区文件"})
-    return hits
+    # Single source of routing metadata: pai/capability_registry.py
+    from pai import capability_registry as CR
+    return CR.route_hits(q)
 
 
 def route(text):
@@ -159,3 +145,20 @@ def dispatch(text, mem=None):
         "models": [], "cost": 0.0, "tokens": 0,
         "recalled": [], "culture_refs": [], "principles_used": [],
         "reflection": {}, "affect": None}}
+
+
+def compose(text):
+    """Return a safe multi-capability plan; execution of write steps needs approval."""
+    hits = _hits(text)
+    names = [h["name"] for h in hits]
+    if len(names) < 2:
+        return None
+    if "memory" in names and "office" in names:
+        return {"plan": "memory->office", "steps": ["memory", "office"],
+                "requires_approval": True, "reason": "先查记忆，再生成文档；写文件需审批",
+                "hits": hits}
+    if "files" in names and "office" in names:
+        return {"plan": "files->office", "steps": ["files", "office"],
+                "requires_approval": True, "reason": "先读工作区，再生成文档；写文件需审批",
+                "hits": hits}
+    return None

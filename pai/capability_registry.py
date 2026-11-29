@@ -24,6 +24,44 @@ CAPABILITY = {
 
 ROOT = pathlib.Path(__file__).resolve().parent
 
+# Routing metadata lives with the registry, not as a second hardcoded switchboard
+# in capability_router.py. The ids point at real core modules.
+ROUTE_RULES = (
+    {"id": "pai.office_gen", "handler": "office", "confidence": 0.88,
+     "pattern": r"(做|生成|写).{0,12}(Word|word|文档|PPT|ppt|演示|Excel|excel|表格)",
+     "reason": "明确要求生成 Word/PPT/Excel"},
+    {"id": "pai.daily_brief", "handler": "brief", "confidence": 0.92,
+     "pattern": r"(今日简报|今天的简报|今日要事|今天要事)",
+     "reason": "明确问今日简报"},
+    {"id": "pai.memory", "handler": "memory", "confidence": 0.90,
+     "pattern": r"(查记忆|记忆里)",
+     "reason": "明确查记忆"},
+    {"id": "pai.roi", "handler": "roi", "confidence": 0.85,
+     "pattern": r"(时间账本|省了多少|省了多少时间|作业统计|roi)", "flags": "i",
+     "reason": "明确问时间账本"},
+    {"id": "pai.file_tools", "handler": "files", "confidence": 0.86,
+     "pattern": r"(列文件|列目录|看看工作区|读文件|打开文件|写草稿|保存草稿|搜文件)",
+     "reason": "明确操作工作区文件"},
+)
+_QUESTION = r"(能不能|可不可以|会不会|能否|可以吗|怎么做|如何|吗[？?]?$)"
+
+
+def route_hits(text):
+    import re
+    q = str(text or "").strip()
+    if not q:
+        return []
+    flags = re.I
+    hits = []
+    for rule in ROUTE_RULES:
+        if rule["handler"] == "office" and re.search(_QUESTION, q):
+            continue
+        if re.search(rule["pattern"], q, flags):
+            hits.append({"name": rule["handler"], "query": q,
+                         "confidence": rule["confidence"], "reason": rule["reason"],
+                         "capability_id": rule["id"]})
+    return hits
+
 
 def _scan_modules():
     cards = []

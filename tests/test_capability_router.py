@@ -33,6 +33,12 @@ class RouteTest(unittest.TestCase):
     def test_office_question_not_routed(self):
         self.assertIsNone(C.route("你能不能写PPT，做表格，写文档和操作其他软件"))
 
+    def test_composition_plan_is_safe(self):
+        plan = C.compose("查记忆，再写一份 Word 文档")
+        self.assertEqual(plan["plan"], "memory->office")
+        self.assertTrue(plan["requires_approval"])
+        self.assertIsNone(C.compose("查记忆"))
+
     def test_confidence_exposed(self):
         r = C.route("查记忆 名字")
         self.assertGreaterEqual(r["confidence"], C.MIN_CONFIDENCE)
