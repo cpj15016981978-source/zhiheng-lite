@@ -7,13 +7,14 @@ main{max-width:920px;margin:0 auto;padding:24px}
 h1{font-size:18px;margin:0 0 4px}p{color:#80776a;font-size:12px;margin:0 0 16px}
 .card{background:#fff;border:1px solid #d9d1c2;border-radius:10px;padding:14px;margin:10px 0}
 input,textarea{width:100%;box-sizing:border-box;padding:8px;border:1px solid #d9d1c2;border-radius:8px;background:#fff;margin:4px 0}
-textarea{min-height:90px;font-family:inherit}
+textarea{min-height:70px;font-family:inherit}input,select{width:100%;box-sizing:border-box;padding:8px;border:1px solid #d9d1c2;border-radius:8px;background:#fff;margin:4px 0}
 button{border:1px solid #8a5a2b;background:#fff;color:#8a5a2b;border-radius:8px;padding:7px 12px;cursor:pointer}
 button.primary{background:#8a5a2b;color:#fff}
 .step{padding:8px 0;border-top:1px solid #eee;font-size:12px}
 .muted{color:#80776a;font-size:12px}.ok{color:#0d6b3b}.bad{color:#a3342a}
 pre{white-space:pre-wrap;font-size:12px;background:#f7f5f0;padding:8px;border-radius:8px;max-height:220px;overflow:auto}
-.back{color:#8a5a2b;font-size:12px;text-decoration:none;display:inline-block;margin-bottom:8px}</style></head>
+.back{color:#8a5a2b;font-size:12px;text-decoration:none;display:inline-block;margin-bottom:8px}
+.task{border-top:1px solid #eee;padding:8px 0;font-size:12px}.badge{display:inline-block;border:1px solid #d9d1c2;border-radius:99px;padding:1px 7px;margin-left:5px;color:#80776a}.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}@media(max-width:700px){.grid2{grid-template-columns:1fr}}</style></head>
 <body><main>
 <a class="back" href="/chat">← 返回对话</a><h1>协调者</h1>
 <p>顺序协调：目标 → 拆步骤 → 每步批准执行 → 结果与验收。写文件仍走 /files 审批。</p>
@@ -31,6 +32,18 @@ pre{white-space:pre-wrap;font-size:12px;background:#f7f5f0;padding:8px;border-ra
   <button id="resume">恢复失败步骤</button>
   <div id="trajectory"></div>
   <div id="result"></div>
+</div>
+<div class="card" id="collabCard">
+  <b>协作者</b><div class="muted" id="collabRoles"></div>
+  <div class="grid2">
+    <div><input id="taskTitle" placeholder="新任务标题"><select id="taskPrio"><option>normal</option><option>high</option><option>low</option></select><button class="primary" id="addTask">加入任务</button></div>
+    <div><input id="handoffSummary" placeholder="交接摘要"><input id="handoffDone" placeholder="已完成"><input id="handoffNext" placeholder="下一步"><input id="handoffEvidence" placeholder="证据"><button id="addHandoff">记录交接</button></div>
+  </div>
+  <div id="taskList"></div><div id="handoffList" class="muted"></div>
+</div>
+<div class="card" id="approvalCard">
+  <b>文件审批</b><div class="muted">高风险文件/外部动作未批准时列在这里；批准只产生一次性执行，不是自动放行。</div>
+  <div id="approvalList" class="muted">加载中…</div>
 </div>
 </main>
 <script>
@@ -60,5 +73,16 @@ $('#start').onclick=async()=>{
 };
 $('#parallel').onclick=async()=>{if(!current)return;$('#result').textContent='并行只读中…';try{const d=await api('/api/coordinator/parallel',{id:current});$('#result').textContent='并行完成 '+d.parallel+' 步';render(d)}catch(e){$('#result').textContent='失败：'+e.message}};
 $('#resume').onclick=async()=>{if(!current)return;try{const d=await api('/api/coordinator/resume',{id:current});$('#result').textContent='恢复 '+d.resumed+' 步';render(await api('/api/coordinator/status?id='+encodeURIComponent(current)))}catch(e){$('#result').textContent='失败：'+e.message}};
+async function loadCollab(){
+  const d=await (await fetch('/api/collaborator')).json();
+  $('#collabRoles').innerHTML=(d.collaborators||[]).map(c=>esc(c.name)+' · '+esc(c.role)+' · 边界 '+esc((c.boundaries||[]).join('/'))).join('<br>');
+  $('#taskList').innerHTML=(d.tasks||[]).map(t=>'<div class="task"><b>'+esc(t.title)+'</b><span class="badge">'+esc(t.status)+'</span><span class="badge">'+esc(t.priority)+'</span><div class="muted">'+esc(t.owner)+' · #'+t.id+'</div><select data-task="'+t.id+'"><option '+(t.status==='todo'?'selected':'')+'>todo</option><option '+(t.status==='doing'?'selected':'')+'>doing</option><option '+(t.status==='blocked'?'selected':'')+'>blocked</option><option '+(t.status==='done'?'selected':'')+'>done</option></select></div>').join('')||'<div class="muted">暂无任务</div>';
+  $('#handoffList').innerHTML=(d.handoffs||[]).map(h=>'<div class="task"><b>'+esc(h.summary)+'</b><div>'+esc(h.done)+' → '+esc(h.next_step)+'</div><div class="muted">'+esc(h.content_sha256.slice(0,12))+' · '+esc(h.created_at)+'</div></div>').join('')||'暂无交接';
+  document.querySelectorAll('select[data-task]').forEach(x=>x.onchange=async()=>{await fetch('/api/collaborator/task/update',{method:'POST',headers:{'Content-Type':'application/json','X-DSH-Nonce':window.__DSH_NONCE__||''},body:JSON.stringify({id:Number(x.dataset.task),status:x.value})});loadCollab();});
+}
+$('#addTask').onclick=async()=>{const t=$('#taskTitle').value.trim();if(!t)return;const r=await fetch('/api/collaborator/task',{method:'POST',headers:{'Content-Type':'application/json','X-DSH-Nonce':window.__DSH_NONCE__||''},body:JSON.stringify({title:t,priority:$('#taskPrio').value})});const d=await r.json();if(!r.ok){$('#msg').textContent=d.error||'失败';return}$('#taskTitle').value='';loadCollab();};
+$('#addHandoff').onclick=async()=>{const s=$('#handoffSummary').value.trim();if(!s)return;const r=await fetch('/api/collaborator/handoff',{method:'POST',headers:{'Content-Type':'application/json','X-DSH-Nonce':window.__DSH_NONCE__||''},body:JSON.stringify({summary:s,done:$('#handoffDone').value,next_step:$('#handoffNext').value,evidence:$('#handoffEvidence').value})});const d=await r.json();if(!r.ok){$('#msg').textContent=d.error||'失败';return}$('#handoffSummary').value='';$('#handoffDone').value='';$('#handoffNext').value='';$('#handoffEvidence').value='';loadCollab();};
+async function loadApprovals(){try{const d=await (await fetch('/api/approvals/local')).json();const items=d.items||[];$('#approvalList').innerHTML=items.length?items.map(x=>'<div class="task"><b>'+esc(x.kind)+'</b> <span class="muted">'+esc(x.detail)+'</span><br><button data-run="'+esc(x.id)+'" '+(x.can_execute?'':'disabled')+'>'+(x.can_execute?'批准并执行':'批准')+'</button> <button data-deny="'+esc(x.id)+'">拒绝</button></div>').join(''):'没有待审批。';document.querySelectorAll('button[data-run]').forEach(b=>b.onclick=async()=>{const r=await fetch('/api/approvals/execute',{method:'POST',headers:{'Content-Type':'application/json','X-DSH-Nonce':window.__DSH_NONCE__||''},body:JSON.stringify({id:b.dataset.run})});const d=await r.json();$('#approvalList').textContent=d.ok?'已执行':('执行失败：'+(d.error||d.reason||'未知'));});document.querySelectorAll('button[data-deny]').forEach(b=>b.onclick=async()=>{await fetch('/api/approvals/deny',{method:'POST',headers:{'Content-Type':'application/json','X-DSH-Nonce':window.__DSH_NONCE__||''},body:JSON.stringify({id:b.dataset.deny})});loadApprovals();});}catch(e){$('#approvalList').textContent='读取失败：'+e.message}}
+loadCollab();loadApprovals();
 $('#next').onclick=async()=>{if(!current)return;$('#result').textContent='执行中…';try{const d=await api('/api/coordinator/step',{id:current});$('#result').innerHTML='<pre>'+esc(JSON.stringify(d.result,null,2))+'</pre>';render(d)}catch(e){$('#result').textContent='失败：'+e.message}};
 </script></body></html>

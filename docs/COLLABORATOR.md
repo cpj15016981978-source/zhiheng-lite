@@ -1,20 +1,23 @@
-# Virtual Collaborator v0.1
+# Virtual Collaborator（已并入核心）
 
-落在知衡 app 的本地协作者 MVP。
+协作者不再是独立模块/独立页。
 
 ## 位置
 
 ```text
-/collaborator
+pai/unified.py :: CollaboratorStore
+/coordinator
+GET/POST /api/collaborator/*
 ```
 
-## 功能
+`/collaborator` 只做 302 → `/coordinator`。
+
+## 核心内容
 
 ```text
-角色卡：月白 / 本地工作协作者 / 能力 / 边界
-任务板：todo / doing / blocked / done
-交接笔记：摘要 / 已完成 / 下一步 / 证据 / SHA-256
-记忆搜索：只读复用 /api/memory/search
+协调者：目标 → 步骤 → 执行/并行只读/恢复
+协作者：角色卡 / 任务板 / 交接笔记
+文件审批：/api/approvals/local + execute/deny
 ```
 
 ## 边界
@@ -24,35 +27,35 @@
 不自动批准
 不写文件
 不共享私人记忆
-不替代 /files 审批
+高风险仍走 approval token
 ```
 
-任务板和交接写入 local memory DB；文件/外部动作仍走现有审批。
-
-## API
+## 存储
 
 ```text
-GET  /api/collaborator
-POST /api/collaborator/task
-POST /api/collaborator/task/update
-POST /api/collaborator/handoff
+collaborators / collab_tasks / collab_handoffs
+同一个 memory DB，不另开记忆系统
 ```
-
-POST 受 UI nonce 门禁；没有新增审批权。
 
 ## 测试
 
 ```text
 tests/test_collaborator.py 4 OK
-UI selfcheck 6/6（含 /collaborator）
+UI selfcheck 6/6（coordinator 包含协作者/审批）
+contract gates GREEN
 ```
 
-## 已知边界
+## 已删除
+
+```text
+pai/collaborator.py
+web/collaborator.html
+```
+
+## 未做
 
 ```text
 没有多协作者调度
 没有任务依赖图
-没有自动交接给另一个 agent
+没有自动交接给 agent-team
 ```
-
-下一步才考虑 agent-team 接入，不在 v0.1。

@@ -3,7 +3,7 @@ import pathlib
 import tempfile
 import unittest
 
-from pai.collaborator import CollaboratorStore, CollaboratorError
+from pai.unified import CollaboratorStore, CollaboratorError
 
 
 class CollaboratorTest(unittest.TestCase):

@@ -17,7 +17,7 @@ try:
 except Exception:
     sync_playwright = None
 
-PAGES = ("chat", "files", "memory", "coordinator", "privacy", "collaborator", "capabilities")
+PAGES = ("chat", "files", "memory", "coordinator", "privacy", "capabilities")
 
 
 def collect_tree(page):

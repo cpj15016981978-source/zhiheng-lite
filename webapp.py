@@ -89,7 +89,6 @@ from pai import writing_style as WST
 from pai import backup as BK
 from pai import privacy_mode as PM
 from pai import memory_privacy as MP
-from pai import collaborator as COLLAB
 from pai import capability_registry as CAPREG
 from pai import mcp_client as MCPC
 from pai import browser as BROW
@@ -260,7 +259,7 @@ PAGES = {
     "/coordinator": "coordinator.html",
     "/security": "security.html", "/usage": "usage.html",
     "/audit": "audit.html", "/memory": "memory.html",
-    "/privacy": "privacy.html", "/collaborator": "collaborator.html",
+    "/privacy": "privacy.html",
     "/capabilities": "capabilities.html",
 }
 MAX_BODY = 64 * 1024          # 本机单人用；超限直接拒，免得一个烂请求吃掉内存
@@ -272,7 +271,7 @@ _collab_store = None
 def _collab():
     global _collab_store
     if _collab_store is None:
-        _collab_store = COLLAB.CollaboratorStore(DB)
+        _collab_store = UNI.CollaboratorStore(DB)
     return _collab_store
 orch = None
 tasks = None
@@ -1156,6 +1155,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"ok": True, **CAPREG.overview(),
                              "filter": {"kind": str((q.get("kind") or [""])[0]),
                                         "q": str((q.get("q") or [""])[0])}})
+        elif self.path == "/collaborator":
+            self.send_response(302)
+            self.send_header("Location", "/coordinator")
+            self.end_headers()
         elif self.path == "/api/collaborator":
             self._send(200, {"ok": True, **_collab().list()})
         elif self.path == "/api/privacy":
