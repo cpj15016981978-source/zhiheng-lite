@@ -90,7 +90,7 @@ from pai import backup as BK
 from pai import privacy_mode as PM
 from pai import memory_privacy as MP
 from pai import collaborator as COLLAB
-from pai import capability_registry as CR
+from pai import capability_registry as CAPREG
 from pai import mcp_client as MCPC
 from pai import browser as BROW
 from pai import desktop_control as DC
@@ -1153,7 +1153,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"ok": True, "tasks": orch.office_tasks()})
         elif self.path == "/api/capabilities":
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            self._send(200, {"ok": True, **CR.overview(),
+            self._send(200, {"ok": True, **CAPREG.overview(),
                              "filter": {"kind": str((q.get("kind") or [""])[0]),
                                         "q": str((q.get("q") or [""])[0])}})
         elif self.path == "/api/collaborator":

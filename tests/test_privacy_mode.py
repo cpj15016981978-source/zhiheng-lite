@@ -1,15 +1,22 @@
 # -*- coding: utf-8 -*-
-import json, pathlib, tempfile, unittest
+import json, os, pathlib, tempfile, unittest
 from pai import privacy_mode as PM
+from pai import network_policy as NP
 
 class PrivacyModeTest(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
         self.old = PM.FILE
+        self.old_flag = NP.FLAG
+        self.old_off = os.environ.get("PAI_OFFLINE")
         PM.FILE = self.tmp / "privacy_mode.json"
+        NP.FLAG = self.tmp / "network_policy.json"
 
     def tearDown(self):
         PM.FILE = self.old
+        NP.FLAG = self.old_flag
+        if self.old_off is None: os.environ.pop("PAI_OFFLINE", None)
+        else: os.environ["PAI_OFFLINE"] = self.old_off
 
     def test_default_is_explicit_compat(self):
         self.assertEqual("explicit_cloud", PM.status()["mode"])
