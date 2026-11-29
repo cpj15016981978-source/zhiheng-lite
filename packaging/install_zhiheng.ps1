@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 param(
   [string]$Target = (Join-Path $env:LOCALAPPDATA 'Programs\Zhiheng'),
   [switch]$NoShortcut
@@ -49,7 +49,17 @@ if ($LASTEXITCODE -ge 8) { throw "复制程序失败：$LASTEXITCODE" }
 $Launch = @'
 @echo off
 cd /d "%~dp0"
-start "" "%~dp0python\python.exe" webapp.py --no-browser
+set "URL=http://127.0.0.1:8753/chat"
+set "DB=%LOCALAPPDATA%\Zhiheng\data\memory.db"
+if not exist "%LOCALAPPDATA%\Zhiheng\data" mkdir "%LOCALAPPDATA%\Zhiheng\data"
+powershell -NoProfile -Command "try{$r=Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8753/api/health' -TimeoutSec 2; if($r.StatusCode -eq 200){exit 0}}catch{}; exit 1"
+if not errorlevel 1 goto :open
+start "" /min "%~dp0python\python.exe" webapp.py --no-browser --db "%DB%" --allow-real-db
+timeout /t 6 /nobreak >nul
+:open
+set "EDGE=%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"
+if not exist "%EDGE%" set "EDGE=%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"
+if exist "%EDGE%" (start "" "%EDGE%" --app=%URL%) else (start "" %URL%)
 '@
 Set-Content -Path (Join-Path $Target 'start-zhiheng.bat') -Value $Launch -Encoding ascii
 
