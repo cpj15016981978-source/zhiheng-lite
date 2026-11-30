@@ -278,6 +278,8 @@ def search(profile, doc_id, query, k=5):
 def purge_text(pattern):
     """按遗忘正则删除命中的文档及其分块/FTS，覆盖独立文档数据库。"""
     rx = re.compile(pattern)
+    if not _db().exists():
+        return 0
     c = _conn()
     try:
         rows = c.execute("select id,name from documents").fetchall()
