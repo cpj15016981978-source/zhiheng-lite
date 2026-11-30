@@ -2,7 +2,7 @@
 
 > 状态：v0.1（试运行）
 > 基线：`afce30d55415ffceeff8046695780b907e491f1a`
-> 通信中枢：GitHub Issue #待创建（创建后将链接写入本文件）
+> 通信中枢：GitHub Issue #6： https://github.com/cpj15016981978-source/zhiheng-lite/issues/6
 
 ## 1. 目标与边界
 
