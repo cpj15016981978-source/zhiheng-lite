@@ -13,6 +13,7 @@ from __future__ import annotations
 from pai import paths
 
 import datetime
+import hashlib
 import json
 import os
 import pathlib
@@ -89,6 +90,9 @@ def _conn():
           status TEXT NOT NULL DEFAULT 'pending',
           plan_id TEXT NOT NULL DEFAULT '',
           step_index INTEGER NOT NULL DEFAULT 0,
+          job_id TEXT NOT NULL DEFAULT '',
+          idempotency_key TEXT NOT NULL DEFAULT '',
+          content_sha256 TEXT NOT NULL DEFAULT '',
           created_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS plans (
@@ -130,11 +134,16 @@ def _conn():
         ("plans", "ALTER TABLE plans ADD COLUMN reflection TEXT NOT NULL DEFAULT ''"),
         ("file_proposals", "ALTER TABLE file_proposals ADD COLUMN plan_id TEXT NOT NULL DEFAULT ''"),
         ("file_proposals", "ALTER TABLE file_proposals ADD COLUMN step_index INTEGER NOT NULL DEFAULT 0"),
+        ("file_proposals", "ALTER TABLE file_proposals ADD COLUMN job_id TEXT NOT NULL DEFAULT ''"),
+        ("file_proposals", "ALTER TABLE file_proposals ADD COLUMN idempotency_key TEXT NOT NULL DEFAULT ''"),
+        ("file_proposals", "ALTER TABLE file_proposals ADD COLUMN content_sha256 TEXT NOT NULL DEFAULT ''"),
     ):
         try:
             c.execute(ddl)
         except Exception:
             pass
+    c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_file_proposals_idempotency "
+              "ON file_proposals(idempotency_key) WHERE idempotency_key <> ''")
     return c
 
 
@@ -267,16 +276,16 @@ def pending_instructions(job_id):
 
 
 def consume_instructions(job_id):
-    """在 Worker 安全检查点原子领取补充指令，并留下可审计消费事件。"""
+    """读取待注入指令，但不提前标记消费；只有动作结果持久化后才确认消费。"""
     jid = str(job_id or "").strip()
     if not jid:
         raise ValueError("job_id 不能为空")
-    with closing(_conn()) as c, c:
+    with closing(_conn()) as c:
         row = c.execute("SELECT status FROM jobs WHERE id=?", (jid,)).fetchone()
         if not row:
             raise KeyError(jid)
         if row["status"] != "running":
-            raise ValueError("只能在运行中作业的安全检查点消费指令")
+            raise ValueError("只能在运行中作业的安全检查点读取指令")
         rows = c.execute("SELECT * FROM job_events WHERE job_id=? AND type='instruction_received' ORDER BY seq",
                          (jid,)).fetchall()
         consumed = set()
@@ -297,11 +306,54 @@ def consume_instructions(job_id):
             if payload.get("delivery") == "pending_checkpoint":
                 pending.append({"seq": event["seq"], "instruction": payload.get("instruction", ""),
                                 "by": payload.get("by", "")})
-        if pending:
-            _add(c, jid, "instruction_consumed", {
-                "event_seqs": [e["seq"] for e in pending],
-                "count": len(pending), "checkpoint": "before_action"})
     return pending
+
+
+def action_checkpoint(job_id):
+    """读取最近一次已持久化的动作结果；存在时恢复流程不得重复调用动作。"""
+    ev = events(job_id)
+    for item in reversed(ev):
+        if item.get("type") == "action_checkpoint":
+            return item.get("payload") or {}
+    return None
+
+
+def save_action_checkpoint(job_id, output, instruction_seqs=None):
+    """原子持久化动作输出与补充指令消费标记，避免崩溃后重复执行已完成动作。"""
+    jid = str(job_id or "").strip()
+    if not jid:
+        raise ValueError("job_id 不能为空")
+    encoded = json.dumps(output, ensure_ascii=False, sort_keys=True,
+                         separators=(",", ":"), allow_nan=False)
+    if len(encoded.encode("utf-8")) > 128 * 1024:
+        raise ValueError("动作检查点超过 128KB")
+    digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    seqs = sorted({int(x) for x in (instruction_seqs or [])})
+    with closing(_conn()) as c, c:
+        row = c.execute("SELECT status FROM jobs WHERE id=?", (jid,)).fetchone()
+        if not row:
+            raise KeyError(jid)
+        if row["status"] != "running":
+            raise ValueError("只能为运行中作业保存动作检查点")
+        existing = c.execute(
+            "SELECT payload FROM job_events WHERE job_id=? AND type='action_checkpoint' ORDER BY seq DESC LIMIT 1",
+            (jid,)).fetchone()
+        if existing:
+            saved = json.loads(existing["payload"] or "{}")
+            if saved.get("output_sha256") != digest:
+                raise ValueError("动作检查点已存在且输出不同；拒绝覆盖")
+            return saved
+        _add(c, jid, "action_checkpoint", {
+            "version": 1, "output": output, "output_sha256": digest,
+            "instruction_event_seqs": seqs,
+        })
+        if seqs:
+            _add(c, jid, "instruction_consumed", {
+                "event_seqs": seqs, "count": len(seqs),
+                "checkpoint": "action_result_persisted",
+            })
+    return {"version": 1, "output": output, "output_sha256": digest,
+            "instruction_event_seqs": seqs}
 
 
 def _set(job_id, status, event, payload=None, result=None, error=None):
@@ -661,18 +713,31 @@ def _safe_filename(name):
     return name
 
 
-def create_file_proposal(filename, content, plan_id="", step_index=0):
+def create_file_proposal(filename, content, plan_id="", step_index=0,
+                         job_id="", idempotency_key=""):
     name = _safe_filename(filename)
     content = str(content or "")
     if not content.strip():
         raise ValueError("内容为空")
     if len(content.encode("utf-8")) > 1024 * 1024:
         raise ValueError("文件超过 1MB")
+    jid = str(job_id or "").strip()
+    key = str(idempotency_key or "").strip()
+    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
     with closing(_conn()) as c, c:
-        cur = c.execute("INSERT INTO file_proposals(filename,content,status,plan_id,step_index,created_at)"
-                        " VALUES(?,?, 'pending',?,?,?)",
-                        (name, content, str(plan_id or ""), int(step_index or 0), _now()))
-    return {"id": cur.lastrowid, "filename": name, "status": "pending"}
+        if key:
+            old = c.execute("SELECT * FROM file_proposals WHERE idempotency_key=?", (key,)).fetchone()
+            if old:
+                if old["content_sha256"] and old["content_sha256"] != digest:
+                    raise ValueError("幂等键已用于不同文件内容；拒绝覆盖既有提案")
+                return {"id": int(old["id"]), "filename": old["filename"],
+                        "status": old["status"], "deduplicated": True}
+        cur = c.execute(
+            "INSERT INTO file_proposals(filename,content,status,plan_id,step_index,job_id,"
+            "idempotency_key,content_sha256,created_at) VALUES(?,?, 'pending',?,?,?,?,?,?)",
+            (name, content, str(plan_id or ""), int(step_index or 0), jid, key, digest, _now()))
+    return {"id": cur.lastrowid, "filename": name, "status": "pending",
+            "deduplicated": False}
 
 
 def list_file_proposals(status=None):
