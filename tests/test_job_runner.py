@@ -134,5 +134,13 @@ class JobRunnerTest(unittest.TestCase):
                 job_id="job-1", idempotency_key="job:job-1:file:report.md")
         self.assertEqual(len(J.list_file_proposals()), 1)
 
+
+    def test_late_instruction_rejected_after_action_checkpoint(self):
+        job = J.create("已完成动作")
+        J.start(job["id"])
+        J.save_action_checkpoint(job["id"], {"ok": True, "output": "done"})
+        with self.assertRaises(ValueError):
+            J.add_instruction(job["id"], "再加一条要求")
+
 if __name__ == "__main__":
     unittest.main()
