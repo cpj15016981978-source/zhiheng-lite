@@ -1,83 +1,92 @@
-# Local Document Intelligence: balanced integration
+# Local Document Intelligence — balanced integration
 
 Date: 2026-11-30
 Branch: `feat/balanced-doc-knowledge-ocr`
 Base: `dev-1.1.0` at `fbbd5292333975a2ccfe00d9b9bf6dc1bf635d0b`
 
-## Decision
+## Decision and scope
 
-Extend the existing local document pipeline. Do not add a second document store,
-a vector database, a cloud parser, or a mandatory heavyweight dependency.
+Keep the existing parser and SQLite document store as the core. Extend the
+format surface through an optional MarkItDown adapter and keep OCR engines
+optional. No cloud parsing, cloud vision, cloud transcription, second document
+store, or mandatory OCR dependency is introduced.
 
-## Existing capability and integration boundary
+## Document conversion
 
-| Area | Existing implementation | This branch |
-|---|---|---|
-| Documents | `pai/file_extract.py` parses text, PDF, DOCX, XLSX/XLSM and PPTX locally | Keep existing parsers; retain input/output limits and improve regression coverage |
-| Knowledge | `pai/doc_index.py` stores chunks in profile-scoped SQLite and ranks locally | Add optional SQLite FTS5 index, legacy backfill, bounded search, profile-scoped deletion and keyword fallback |
-| OCR | `pai/image_ocr.py` invokes Windows.Media.Ocr through a fixed PowerShell command | Keep Windows-native local OCR; bound bytes, dimensions, time and output; check process exit status |
+- Existing PDF/DOCX/XLSX/XLSM/PPTX and text parsing remains in
+  `pai/file_extract.py`.
+- EPUB and structured HTML/HTM route through `pai/markitdown_adapter.py`.
+- The adapter calls only `MarkItDown.convert_stream(BytesIO(...))`, disables
+  plugins, and never accepts a URL or local path. It does not pass an LLM client
+  and does not enable image captioning, audio transcription or Azure services.
+- MarkItDown is optional and separately installed with
+  `pip install -r requirements-markitdown.txt`. HTML has a standard-library
+  structured fallback when the optional package is absent; EPUB reports the
+  missing optional dependency clearly.
+- The core parser retains 10 MB input and 24,000 character output limits.
 
-The existing `pai/unified.py` knowledge import/search routes remain the orchestration
-entry points. This branch does not create parallel APIs or change their command
-syntax.
+## Knowledge index
 
-## Dependency and license decision
+- SQLite chunks remain the source of truth; FTS5 is a rebuildable accelerator.
+- A one-time `doc_index_meta.fts_backfill_v1` marker avoids a full legacy
+  backfill scan on every new connection.
+- Re-importing the same filename within the same profile replaces the old
+  document, chunks and FTS rows in one transaction. Same-content deduplication
+  remains. Other profiles are not touched.
+- Document index, delete and purge operations append audit metadata only; no
+  document body or extracted text is written to the audit log.
 
-- No new mandatory Python package is introduced.
-- PDF/DOCX/XLSX/PPTX continue using the packages already pinned in
-  `requirements.txt`; their licenses remain recorded in `THIRD_PARTY.md`.
-- FTS5 is an SQLite feature, not a new Python package or database service.
-  If the bundled SQLite lacks FTS5, keyword scoring remains available.
-- Windows.Media.Ocr is a Windows platform API; OCR remains local and does not
-  send image bytes to a hosted service.
-- MarkItDown (MIT), Tesseract (Apache-2.0 plus Leptonica/trained-data notices)
-  and OCRmyPDF (MPL-2.0) are evaluated but not bundled in this balanced phase.
-  A future cross-platform OCR backend must be optional and separately reviewed.
+## OCR
 
-## Security and resource boundaries
+- Windows.Media.Ocr remains the default image OCR backend on Windows.
+- Tesseract is an explicit optional image backend selected with
+  `PAI_OCR_BACKEND=tesseract`; it requires the external Tesseract executable
+  and requested language data (default `chi_sim+chi_tra+eng`).
+- OCRmyPDF is a separate opt-in scanned-PDF adapter in
+  `pai/ocrmypdf_adapter.py`; it is not automatically invoked by the core
+  parser. It preserves existing text by default (`--skip-text`); explicit
+  `force=True` uses `--force-ocr`.
+- Install Python wrappers only when needed:
+  `pip install -r requirements-ocr.txt`. System Tesseract and language packs
+  must be installed separately. OCRmyPDF also needs a supported PDF rasterizer
+  (pypdfium2 is installed as a Python dependency; Ghostscript is optional for
+  some PDF/A workflows) and recommended system fonts.
+- All OCR adapters operate on local files/bytes, enforce bounded input/output
+  and timeouts, and write audit metadata without OCR text.
 
-- Document indexing is limited to 1,200,000 characters and 1,200 chunks per
-  document. The existing extraction layer continues to enforce its 10 MB input
-  and 24,000-character output limits.
-- Search is local-only, profile-scoped, and caps query tokens and result count.
-- FTS5 is a rebuildable acceleration index; the existing `chunks` table remains
-  the source of truth. Legacy databases are backfilled idempotently.
-- Document deletion checks the owning profile before deleting document, chunk,
-  and FTS rows.
-- The existing memory `:purge` flow also scans document names and extracted
-  chunks in the separate document database, deleting matching documents and
-  their FTS rows; the capability registry points to the shared text-host list.
-- OCR accepts only a fixed image suffix allowlist, at most 10 MB, at most
-  10,000 pixels on either side and 40 million pixels total; it has a 60-second
-  timeout and a 16,000-character output cap.
-- PowerShell receives a fixed script and file paths through environment
-  variables; user-provided image content is never interpolated into a command.
-- Temporary OCR files are removed in a `finally` block. Nonzero process exit,
-  timeout, unsupported input, and empty OCR output fail explicitly.
+## Audit records
 
-## Delivery sequence
+The existing append-only `pai.exec_guard.audit` ledger is reused:
+- `file_read` and `parse`: source filename and byte/character counts only.
+- `document_index`, `document_delete`, `document_purge`: profile and
+  document metadata/counts only.
+- `ocr_image`, `ocr_pdf`: backend, extension, byte counts, outcome and
+  bounded metadata only. OCR text is never logged.
 
-1. Documents: preserve parser behavior and test size/output boundaries.
-2. Knowledge: FTS5 migration/search, keyword fallback, profile isolation,
-   dedupe, bounds and deletion tests.
-3. OCR: validate input and resource bounds, process exit/timeout behavior and
-   temporary-file cleanup tests.
-4. Integration: verify existing `unified.py` import/search entry points still
-   use the same APIs; run focused tests and the repository quality gate.
+## Third-party notices
+
+- MarkItDown 0.1.9: MIT.
+- pytesseract 0.3.13: Apache-2.0.
+- Tesseract: Apache-2.0; Leptonica: BSD-2-Clause; trained data is separately
+  licensed and not bundled.
+- OCRmyPDF 17.14.2: MPL-2.0. Its dependencies and external tools retain their
+  upstream licenses.
+- Full notice pointers are recorded in `THIRD_PARTY_NOTICES.md`; existing
+  runtime dependencies remain in `THIRD_PARTY.md`.
 
 ## Acceptance
 
-- Existing supported document formats remain supported without new mandatory
-  packages.
-- Old SQLite document indexes remain readable and searchable after opening.
-- FTS5 and fallback searches never cross profile boundaries.
-- Indexing rejects oversized text deterministically.
-- Deleting a document from one profile cannot delete another profile's data.
-- The global memory purge also removes matching content from the document index.
-- OCR never invokes a network service and rejects oversized/unsupported input.
-- Focused tests and CI pass before a PR is considered mergeable.
+- Existing parser formats remain supported and core dependencies unchanged.
+- Valid EPUB and structured HTML sample documents are tested without mocking
+  the converter; the optional MarkItDown sample test runs in CI.
+- Same-name re-import replaces stale content without crossing profile scopes.
+- FTS legacy backfill runs once per database migration marker.
+- Tesseract and OCRmyPDF are opt-in; missing tools/language data fail clearly.
+- Audit tests verify metadata is recorded without storing document/OCR bodies.
+- Focused tests and the repository quality gate must pass before merge review.
 
-## Evidence and release status
+## Release status
 
-This document records the implementation contract, not a release approval.
-No merge to `main` or `dev-1.1.0` is authorized by this branch.
+Version metadata is advanced to 1.3.0 on this feature branch. This document is
+an implementation contract, not release approval. PR #3 remains draft and is
+not authorized to merge.
