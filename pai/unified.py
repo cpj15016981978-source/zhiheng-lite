@@ -848,7 +848,7 @@ def coordinator_start(goal, steps=None):
 def coordinator_status(pid):
     from pai import job_runner as JR
     pid = str(pid or "")
-    plan = JR.get_plan(pid) if pid else None
+    plan = JR.sync_plan_state(pid) if pid and JR.get_plan(pid) else None
     return {"ok": bool(plan), "plan": plan,
             "jobs": JR.plan_jobs(pid) if plan else [],
             "trajectory": JR.trajectory(pid) if plan else None}
@@ -884,8 +884,9 @@ def coordinator_step(pid, parallel=False):
     else:
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(3, len(jobs))) as ex:
             results = list(ex.map(one, jobs))
+    plan = JR.sync_plan_state(pid)
     return {"ok": True, "parallel": len(jobs), "results": results,
-            "plan": JR.get_plan(pid), "jobs": JR.plan_jobs(pid),
+            "plan": plan, "jobs": JR.plan_jobs(pid),
             "trajectory": JR.trajectory(pid)}
 
 
