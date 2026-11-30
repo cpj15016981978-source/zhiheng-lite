@@ -1,24 +1,32 @@
 # -*- coding: utf-8 -*-
-"""Real format fixtures: valid EPUB container and structured HTML document."""
+"""EPUB ZIP preflight security tests and structured HTML/EPUB fixtures."""
 import io
 import importlib.util
 import unittest
 import zipfile
+from unittest import mock
 
 from pai import file_extract as FE
 from pai import markitdown_adapter as MDA
 
 
-def sample_epub():
+def make_zip(entries):
     buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as z:
-        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
-        z.writestr("META-INF/container.xml", """<?xml version="1.0"?>
+    with zipfile.ZipFile(buf, "w", allowZip64=True) as archive:
+        for name, payload, compression in entries:
+            archive.writestr(name, payload, compress_type=compression)
+    return buf.getvalue()
+
+
+def sample_epub():
+    return make_zip([
+        ("mimetype", "application/epub+zip", zipfile.ZIP_STORED),
+        ("META-INF/container.xml", """<?xml version="1.0"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
  <rootfiles><rootfile full-path="OEBPS/content.opf"
  media-type="application/oebps-package+xml"/></rootfiles>
-</container>""")
-        z.writestr("OEBPS/content.opf", """<?xml version="1.0"?>
+</container>""", zipfile.ZIP_DEFLATED),
+        ("OEBPS/content.opf", """<?xml version="1.0"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
   <dc:identifier id="bookid">urn:test:sample</dc:identifier>
@@ -26,13 +34,13 @@ def sample_epub():
  </metadata>
  <manifest><item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest>
  <spine><itemref idref="chapter"/></spine>
-</package>""")
-        z.writestr("OEBPS/chapter.xhtml", """<?xml version="1.0" encoding="utf-8"?>
+</package>""", zipfile.ZIP_DEFLATED),
+        ("OEBPS/chapter.xhtml", """<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml"><head><title>章节</title></head>
 <body><h1>本地知识手册</h1><p>订单 A-108 需要复核。</p>
 <table><tr><th>项目</th><th>状态</th></tr><tr><td>交付</td><td>待确认</td></tr></table>
-</body></html>""")
-    return buf.getvalue()
+</body></html>""", zipfile.ZIP_DEFLATED),
+    ])
 
 
 class MarkItDownSampleTest(unittest.TestCase):
@@ -52,8 +60,6 @@ class MarkItDownSampleTest(unittest.TestCase):
 <tr><td>交付</td><td>待确认</td></tr></table>
 <a href="https://example.invalid/spec">规格说明</a>
 </body></html>""".encode("utf-8")
-        # Test the standard-library fallback even when MarkItDown is installed.
-        from unittest import mock
         with mock.patch.dict("sys.modules", {"markitdown": None}):
             text = MDA.extract("report.html", html)
         self.assertIn("月度交付报告", text)
@@ -61,6 +67,45 @@ class MarkItDownSampleTest(unittest.TestCase):
         self.assertIn("A-108", text)
         self.assertIn("待确认", text)
         self.assertIn("https://example.invalid/spec", text)
+
+    def assert_epub_rejected(self, data, message):
+        converter = mock.Mock()
+        with mock.patch.dict("sys.modules", {"markitdown": mock.Mock(MarkItDown=converter)}):
+            with self.assertRaisesRegex(MDA.MarkItDownError, message):
+                MDA.extract("hostile.epub", data)
+        converter.assert_not_called()
+
+    def test_rejects_excessive_zip_entry_count_before_conversion(self):
+        entries = [("f%04d" % i, "x", zipfile.ZIP_STORED)
+                   for i in range(MDA.MAX_EPUB_ENTRIES + 1)]
+        self.assert_epub_rejected(make_zip(entries), "条目数量")
+
+    def test_rejects_excessive_total_uncompressed_size_before_conversion(self):
+        payload = b"x" * (MDA.MAX_EPUB_MEMBER // 2)
+        data = make_zip([("a.bin", payload, zipfile.ZIP_STORED),
+                         ("b.bin", payload, zipfile.ZIP_STORED),
+                         ("c.bin", payload, zipfile.ZIP_STORED)])
+        self.assert_epub_rejected(data, "总解压大小")
+
+    def test_rejects_oversized_single_member_before_conversion(self):
+        payload = b"x" * (MDA.MAX_EPUB_MEMBER + 1)
+        data = make_zip([("large.bin", payload, zipfile.ZIP_STORED)])
+        self.assert_epub_rejected(data, "单个条目")
+
+    def test_rejects_extreme_compression_ratio_before_conversion(self):
+        payload = b"0" * (MDA.EPUB_RATIO_MIN_SIZE + 100_000)
+        data = make_zip([("bomb.txt", payload, zipfile.ZIP_DEFLATED)])
+        self.assert_epub_rejected(data, "压缩比")
+
+    def test_rejects_traversal_and_duplicate_paths_before_conversion(self):
+        traversal = make_zip([("../outside.txt", "x", zipfile.ZIP_STORED)])
+        self.assert_epub_rejected(traversal, "不安全路径")
+        duplicate = make_zip([("chapter.xhtml", "one", zipfile.ZIP_STORED),
+                              ("chapter.xhtml", "two", zipfile.ZIP_STORED)])
+        self.assert_epub_rejected(duplicate, "重复路径")
+
+    def test_rejects_corrupt_zip_before_conversion(self):
+        self.assert_epub_rejected(b"not a zip archive", "格式损坏")
 
 
 if __name__ == "__main__":

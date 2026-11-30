@@ -8,15 +8,71 @@ from __future__ import annotations
 
 import io
 import pathlib
+import stat
+import zipfile
 from html.parser import HTMLParser
+from pathlib import PurePosixPath
 
 MAX_BYTES = 10 * 1024 * 1024
 MAX_CHARS = 24000
 SUPPORTED = {".epub", ".html", ".htm"}
 
+# EPUB input is capped independently from its ZIP expansion. These limits are
+# checked against the central directory before MarkItDown sees the archive.
+MAX_EPUB_ENTRIES = 1000
+MAX_EPUB_UNCOMPRESSED = 50 * 1024 * 1024
+MAX_EPUB_MEMBER = 20 * 1024 * 1024
+MAX_EPUB_RATIO = 200
+EPUB_RATIO_MIN_SIZE = 1024 * 1024
+
 
 class MarkItDownError(ValueError):
     pass
+
+
+def _validate_epub_zip(data):
+    """Reject malformed or resource-amplifying EPUB ZIPs without extracting them."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data), "r") as archive:
+            infos = archive.infolist()
+            if len(infos) > MAX_EPUB_ENTRIES:
+                raise MarkItDownError("EPUB ZIP 条目数量超过安全上限")
+            total_size = 0
+            seen = set()
+            for info in infos:
+                name = info.filename
+                if not name or "\x00" in name or "\\" in name:
+                    raise MarkItDownError("EPUB ZIP 包含非法路径")
+                path = PurePosixPath(name)
+                if path.is_absolute() or any(part in ("", ".", "..") for part in name.split("/")):
+                    raise MarkItDownError("EPUB ZIP 包含不安全路径")
+                if path.parts and ":" in path.parts[0]:
+                    raise MarkItDownError("EPUB ZIP 包含不安全路径")
+                normalized = path.as_posix()
+                if normalized in seen:
+                    raise MarkItDownError("EPUB ZIP 包含重复路径")
+                seen.add(normalized)
+                if info.flag_bits & 0x1:
+                    raise MarkItDownError("EPUB ZIP 不允许加密条目")
+                mode = (info.external_attr >> 16) & 0xFFFF
+                if stat.S_ISLNK(mode):
+                    raise MarkItDownError("EPUB ZIP 不允许符号链接")
+                if info.file_size < 0 or info.compress_size < 0:
+                    raise MarkItDownError("EPUB ZIP 条目大小无效")
+                if info.file_size > MAX_EPUB_MEMBER:
+                    raise MarkItDownError("EPUB ZIP 单个条目解压大小超过上限")
+                total_size += info.file_size
+                if total_size > MAX_EPUB_UNCOMPRESSED:
+                    raise MarkItDownError("EPUB ZIP 总解压大小超过上限")
+                if info.file_size >= EPUB_RATIO_MIN_SIZE:
+                    if info.compress_size == 0 or info.file_size / info.compress_size > MAX_EPUB_RATIO:
+                        raise MarkItDownError("EPUB ZIP 压缩比超过安全上限")
+    except zipfile.BadZipFile:
+        raise MarkItDownError("EPUB ZIP 格式损坏") from None
+    except (OSError, RuntimeError, ValueError) as exc:
+        if isinstance(exc, MarkItDownError):
+            raise
+        raise MarkItDownError("EPUB ZIP 无法安全读取") from None
 
 
 class _StructuredHTML(HTMLParser):
@@ -74,6 +130,12 @@ def extract(name, data):
     data = bytes(data)
     if len(data) > MAX_BYTES:
         raise MarkItDownError("文件超过 10MB")
+    if ext == ".epub":
+        try:
+            _validate_epub_zip(data)
+        except MarkItDownError as exc:
+            _audit("deny", name, "epub_zip_preflight=%s" % str(exc)[:160])
+            raise
     try:
         from markitdown import MarkItDown
     except ImportError:

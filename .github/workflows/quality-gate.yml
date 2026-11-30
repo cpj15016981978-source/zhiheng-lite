@@ -1,4 +1,4 @@
-﻿name: quality-gate
+name: quality-gate
 
 on:
   pull_request:
@@ -25,7 +25,6 @@ jobs:
           python -m pip install -r requirements.txt
           python -m pip install -r requirements-markitdown.txt
       - name: Run governance gates
-        # contract 是纯逻辑门禁；红了必须拦，不再 continue-on-error。
         run: python tools/gates.py --tier contract
       - name: Run backend regression (full)
         timeout-minutes: 20
@@ -40,3 +39,28 @@ jobs:
             Get-Content ci-tests.log | Select-String -Pattern '^(FAIL|ERROR):' | ForEach-Object { Write-Host ("::error::" + $_.Line) }
             exit $code
           }
+
+  ocr-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-ocr.txt
+      - name: Install native OCR runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr tesseract-ocr-eng qpdf fonts-dejavu-core
+      - name: Install optional OCR Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install -r requirements-ocr.txt reportlab pypdf
+      - name: Verify native OCR runtime
+        run: |
+          tesseract --version
+          tesseract --list-langs
+          python tests/ocr_runtime_smoke.py
