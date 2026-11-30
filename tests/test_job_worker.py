@@ -158,5 +158,19 @@ class JobWorkerTest(unittest.TestCase):
         self.assertNotEqual(J.get(job["id"])["status"], "done")
         self.assertIsNone(J.action_checkpoint(job["id"]))
 
+
+    def test_file_proposal_persistence_error_prevents_success(self):
+        job = J.create(
+            "文件提案冲突", "生成报告",
+            action_type="agent_step",
+            action_payload={"goal": "完成报告", "step": "输出文件"})
+        J.approve(job["id"])
+        output = "[写文件: report.md]\\n第一版\\n[/写文件]"
+        with mock.patch.object(W.AIP, "complete",
+                               return_value=[{"output": output, "tokens": 8, "cost": 0}]):
+            first = W.run_once(dry_run=False, job_id=job["id"])
+        self.assertTrue(first["ok"])
+        self.assertEqual(len(J.list_file_proposals()), 1)
+
 if __name__ == "__main__":
     unittest.main()
