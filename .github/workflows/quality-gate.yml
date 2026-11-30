@@ -22,6 +22,7 @@ jobs:
           python-version: "3.13"
       - name: Install test deps
         run: python -m pip install -r requirements.txt
+          python -m pip install -r requirements-markitdown.txt
       - name: Run governance gates
         # contract 是纯逻辑门禁；红了必须拦，不再 continue-on-error。
         run: python tools/gates.py --tier contract
