@@ -112,12 +112,15 @@ def pull(repo, number, token=None):
             if cid <= last:
                 continue
             role, text = parse_message(c.get("body") or "")
+            user = (c.get("user") or {}).get("login") or ""
             item = {
                 "id": cid,
                 "role": role or "UNKNOWN",
+                "role_source": "github_comment_marker",
                 "body": c.get("body") or "",
                 "message": text,
-                "user": (c.get("user") or {}).get("login") or "",
+                "user": user,
+                "sender": user,
                 "created_at": c.get("created_at") or "",
                 "url": c.get("html_url") or "",
             }
@@ -146,6 +149,31 @@ def post(repo, number, text, token=None, dry_run=False):
     return {"ok": True, "id": out.get("id"), "url": out.get("html_url")}
 
 
+def reclassify(repo, number):
+    """Rewrite stored roles from the current marker parser; no network, no identity claim."""
+    state_dir = _state_file(repo, number)
+    log_path = state_dir / "comments.jsonl"
+    if not log_path.is_file():
+        return {"ok": True, "changed": 0}
+    rows = []
+    changed = 0
+    for line in log_path.read_text(encoding="utf-8").splitlines():
+        try:
+            r = json.loads(line)
+        except Exception:
+            continue
+        parsed, text = parse_message(r.get("body") or "")
+        if parsed and parsed != r.get("role"):
+            changed += 1
+        if parsed:
+            r["role"] = parsed
+            r["message"] = text
+        rows.append(r)
+    log_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n",
+                        encoding="utf-8")
+    return {"ok": True, "changed": changed, "messages": len(rows)}
+
+
 def status(repo, number):
     state_dir = _state_file(repo, number)
     log_path = state_dir / "comments.jsonl"
@@ -158,7 +186,9 @@ def status(repo, number):
                 pass
     counts = {}
     for r in rows:
-        counts[r.get("role") or "UNKNOWN"] = counts.get(r.get("role") or "UNKNOWN", 0) + 1
+        parsed, _ = parse_message(r.get("body") or "")
+        role = parsed or r.get("role") or "UNKNOWN"
+        counts[role] = counts.get(role, 0) + 1
     return {"repo": repo, "channel": int(number), "messages": len(rows), "roles": counts,
             "last_id": max([int(r.get("id") or 0) for r in rows] or [0]),
             "dir": str(state_dir), "writable": bool(_token())}
@@ -187,6 +217,7 @@ def main(argv=None):
     p.add_argument("--text", required=True)
     p.add_argument("--dry-run", action="store_true")
     sub.add_parser("status")
+    sub.add_parser("repair")
     p = sub.add_parser("watch")
     p.add_argument("--interval", type=int, default=30)
     p.add_argument("--once", action="store_true")
@@ -204,6 +235,8 @@ def main(argv=None):
                              ensure_ascii=False))
         elif args.cmd == "status":
             print(json.dumps(status(args.repo, args.channel), ensure_ascii=False, indent=2))
+        elif args.cmd == "repair":
+            print(json.dumps(reclassify(args.repo, args.channel), ensure_ascii=False))
         elif args.cmd == "watch":
             watch(args.repo, args.channel, interval=args.interval, once=args.once)
     except ChannelError as exc:

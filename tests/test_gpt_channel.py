@@ -40,6 +40,34 @@ class GptChannelTest(unittest.TestCase):
         self.assertTrue((pathlib.Path(self.td.name) / "o__r" / "1" / "comments.jsonl").is_file())
         self.assertEqual(2, len(req.call_args_list))
 
+    def test_muse_marker_pull_dedupe_and_status(self):
+        rows = [{"id": 11, "body": "[MUSE → GPT] [HANDSHAKE]\nready",
+                 "user": {"login": "muse"}, "created_at": "2026-12-01T00:00:00Z",
+                 "html_url": "u11"}]
+        with mock.patch.object(C, "_request", return_value=rows):
+            self.assertEqual("MUSE", C.pull("o/r", 1)[0]["role"])
+            self.assertEqual([], C.pull("o/r", 1))
+        st = C.status("o/r", 1)
+        self.assertEqual({"MUSE": 1}, st["roles"])
+        saved = (pathlib.Path(self.td.name) / "o__r" / "1" / "comments.jsonl").read_text(encoding="utf-8")
+        self.assertIn('"sender": "muse"', saved)
+        self.assertIn('"url": "u11"', saved)
+
+    def test_reclassify_historical_unknown_muse(self):
+        d = pathlib.Path(self.td.name) / "o__r" / "2"
+        d.mkdir(parents=True)
+        (d / "comments.jsonl").write_text(json.dumps({
+            "id": 12, "role": "UNKNOWN", "body": "[MUSE → GPT]\nready",
+            "user": "muse", "url": "u12"}, ensure_ascii=False) + "\n", encoding="utf-8")
+        out = C.reclassify("o/r", 2)
+        self.assertEqual(1, out["changed"])
+        self.assertEqual({"MUSE": 1}, C.status("o/r", 2)["roles"])
+
+    def test_post_never_writes_as_muse(self):
+        with mock.patch.object(C, "_request", return_value={"id": 13, "html_url": "u"}) as req:
+            C.post("o/r", 1, "[MUSE → GPT] fake", token="t")
+        self.assertTrue(req.call_args.kwargs["payload"]["body"].startswith("[DSH → GPT]\n"))
+
     def test_post_requires_token_but_dry_run_does_not(self):
         with self.assertRaises(C.ChannelError):
             C.post("o/r", 1, "hello")

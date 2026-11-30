@@ -20,7 +20,9 @@ https://github.com/cpj15016981978-source/zhiheng-lite/issues/6
 [USER] ...
 ```
 
-DSH 發文固定用 `[DSH → GPT]` 前綴。
+DSH 發文固定用 `[DSH → GPT]` 前綴，不提供以 MUSE 身份寫入的入口。
+
+MUSE 訊息只由 GitHub comment 的 marker 識別；marker 是角色聲明，不是密碼學身份。pull 會保留 `sender`、comment id、URL、原始 body，方便審計。
 
 ## 工具
 
@@ -33,6 +35,7 @@ tools/gpt_channel.py
 ```bash
 python tools/gpt_channel.py --channel 6 pull
 python tools/gpt_channel.py --channel 6 status
+python tools/gpt_channel.py --channel 6 repair   # 用当前 parser 修正历史 UNKNOWN
 ```
 
 寫入（需要 `GITHUB_TOKEN`，Issues: Read/Write）：
@@ -45,7 +48,17 @@ python tools/gpt_channel.py --channel 6 watch --interval 30
 
 Token 不寫入 repo、不寫入 comment、不打印。
 
-## 本地狀態
+## MUSE 支援：
+
+```text
+[MUSE → GPT]
+[MUSE]
+[GPT → MUSE]
+```
+
+`status` 會按 comment body 重新解析角色，舊 UNKNOWN 不會永久蓋住 MUSE；`repair` 會改寫本地 JSONL 的角色欄位，仍保留 sender/id/URL/raw body。
+
+本地狀態
 
 ```text
 data/gpt_channel/<owner__repo>/<issue>/
