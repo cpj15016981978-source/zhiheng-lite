@@ -45,7 +45,7 @@ store, or mandatory OCR dependency is introduced.
 - OCRmyPDF is a separate opt-in scanned-PDF adapter in
   `pai/ocrmypdf_adapter.py`; it is not automatically invoked by the core
   parser. It preserves existing text by default (`--skip-text`); explicit
-  `force=True` uses `--force-ocr`.
+  `force_ocr=True` uses `--force-ocr`.
 - Install Python wrappers only when needed:
   `pip install -r requirements-ocr.txt`. System Tesseract and language packs
   must be installed separately. OCRmyPDF also needs a supported PDF rasterizer
