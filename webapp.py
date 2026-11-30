@@ -176,7 +176,7 @@ GATED_PREFIXES = (
     "/api/custom_models", "/api/models/", "/api/network/", "/api/desktop/",
     "/api/browser/", "/api/mcp/", "/api/code/", "/api/persona/",
     "/api/agents/", "/api/jobs/", "/api/workspaces/", "/api/memory_candidates/",
-    "/api/privacy/", "/api/collaborator/", "/api/app/",
+    "/api/privacy/", "/api/collaborator/", "/api/app/tasks/",
 )
 COORD_READ_ONLY = ("read_text", "list_dir", "summarize_file")
 

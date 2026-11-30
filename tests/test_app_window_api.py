@@ -95,7 +95,7 @@ class AppWindowTaskApiTest(unittest.TestCase):
         try:
             status, raw = self.req(
                 "POST", "/api/app/chat", {"text": "第一条 App 消息"},
-                self.write_headers())
+                {})
             self.assertEqual(status, 200, raw)
             self.assertEqual(calls, [("/api/app/chat", "第一条 App 消息", None)])
         finally:
