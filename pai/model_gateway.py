@@ -105,7 +105,11 @@ class ModelCallScheduler:
             self._active = True
             self._local.depth = 1
             if priority == "interactive":
-                self._interactive_streak += 1
+                # 只在后台确实排队竞争时计数；空闲期间的交互调用不消耗让行额度。
+                background_waiting = any(
+                    item["priority"] == "background" for item in self._waiters
+                )
+                self._interactive_streak = self._interactive_streak + 1 if background_waiting else 0
             else:
                 self._interactive_streak = 0
         try:
