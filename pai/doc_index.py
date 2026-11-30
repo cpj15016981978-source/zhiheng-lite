@@ -82,7 +82,7 @@ def _conn():
       id integer primary key autoincrement, doc_id text not null,
       seq integer not null, text text not null);
     create index if not exists ix_chunks_doc on chunks(doc_id, seq);
-    create unique index if not exists ux_documents_profile_sha
+    create index if not exists ix_documents_profile_sha
       on documents(profile, sha256);
     """)
     _ensure_fts(c)
