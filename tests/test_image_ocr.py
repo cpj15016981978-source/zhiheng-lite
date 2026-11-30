@@ -56,6 +56,14 @@ class ImageOcrTest(unittest.TestCase):
             with self.assertRaisesRegex(OCR.OcrError, "requirements-ocr.txt"):
                 OCR.extract(b"image", ".png", backend="tesseract")
 
+    def test_tesseract_backend_audits_metadata_not_ocr_text(self):
+        with mock.patch.object(OCR, "_extract_tesseract", return_value="OCR秘密文字"), \
+             mock.patch("pai.exec_guard.audit") as audit:
+            self.assertEqual("OCR秘密文字", OCR.extract(
+                b"image", ".png", backend="tesseract", lang="eng"))
+        self.assertTrue(audit.called)
+        self.assertNotIn("OCR秘密文字", repr(audit.call_args))
+
     def test_unknown_backend_rejected(self):
         with self.assertRaisesRegex(OCR.OcrError, "未知 OCR 后端"):
             OCR.extract(b"image", ".png", backend="remote")
