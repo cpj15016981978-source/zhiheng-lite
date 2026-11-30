@@ -4,6 +4,8 @@ Status: architecture-integrated implementation / pending CI and runtime acceptan
 Branch: feat/app-window-dual-channel-chat
 Base: dev-1.1.0
 
+> Terminology baseline: this design follows [Architecture Terminology and Numbering](ARCHITECTURE_TERMINOLOGY.md). Product roadmap priorities (P0–P3), permission levels (L0–L3), and capability evolution stages (S1–S4) are separate axes and must not be substituted for one another.
+
 ## Decision
 
 Do not create an App-only page, App-only API family, or parallel conversation runtime. Continuous conversation belongs in the existing conversation architecture. App window, browser chat, and native shell remain presentation surfaces over the same conversation and task services.
