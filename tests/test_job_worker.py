@@ -99,7 +99,6 @@ class JobWorkerTest(unittest.TestCase):
     def test_agent_step_consumes_supplementary_instructions_at_checkpoint(self):
         job = J.create("执行步骤", "原始任务", action_type="agent_step",
                        action_payload={"goal": "完成任务", "step": "第一步"})
-        J.start(job["id"])
         J.add_instruction(job["id"], "优先核对日志", by="Boss")
         prompts = []
         def fake_complete(prompt):

@@ -102,12 +102,12 @@ def _execute(job):
         extra_instructions = job.get("_supplementary_instructions") or []
         extra_block = ""
         if extra_instructions:
-            extra_block = "\\n补充要求（用户在本步骤开始前追加；与当前任务目标一并考虑）：\\n" + "\\n".join(
+            extra_block = "\n补充要求（用户在本步骤开始前追加；与当前任务目标一并考虑）：\n" + "\n".join(
                 "- " + JR.untrusted_text("用户补充要求", item.get("instruction", ""))
                 for item in extra_instructions)
         prompt = (
-            "你是知衡里的执行代理。按目标完成当前这一步，只输出结果，不要解释你是什么模型。\\n"
-            "目标：%s\\n已完成上下文：%s\\n当前步骤：%s%s\\n"
+            "你是知衡里的执行代理。按目标完成当前这一步，只输出结果，不要解释你是什么模型。\n"
+            "目标：%s\\n已完成上下文：%s\\n当前步骤：%s%s\n"
             "如果需要写文件，必须只输出下面这种格式，不要输出额外正文：\n"
             "[写文件: report.md]\n文件内容\n[/写文件]\n"
             "文件名只能是英文/数字/下划线/横线，后缀限 txt/md/csv/json/html/py，不要带路径。"
