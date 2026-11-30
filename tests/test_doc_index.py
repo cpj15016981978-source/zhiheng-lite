@@ -76,6 +76,14 @@ class DocIndexTest(unittest.TestCase):
         self.assertTrue(hits)
         self.assertIn("知识检索", hits[0]["text"])
 
+    def test_fts_unavailable_uses_keyword_fallback(self):
+        from unittest import mock
+        with mock.patch.object(DI, "_ensure_fts", return_value=False):
+            out = DI.index("work", "fallback.md", "本地知识库支持工厂对账")
+            hits = DI.search_all("work", "知识库 对账")
+        self.assertTrue(hits)
+        self.assertEqual(hits[0]["doc_id"], out["doc_id"])
+
     def test_empty_query_returns_no_results(self):
         DI.index("work", "a.md", "工厂对账")
         self.assertEqual(DI.search_all("work", "   "), [])
