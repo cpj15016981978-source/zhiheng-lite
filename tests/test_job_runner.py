@@ -142,5 +142,38 @@ class JobRunnerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             J.add_instruction(job["id"], "再加一条要求")
 
+
+    def test_instruction_survives_crash_between_action_start_and_checkpoint(self):
+        plan = J.create_plan("检查补充要求恢复", ["分析一步"])
+        job = J.create(
+            "分析一步", "原始任务",
+            action_type="agent_step", action_payload={"goal": "分析", "step": "检查"},
+            plan_id=plan["id"], step_index=0)
+        J.update_plan(plan["id"], "running")
+        J.add_instruction(job["id"], "先检查错误日志")
+        J.approve(job["id"])
+        J.start(job["id"])
+
+        batch = J.begin_action(job["id"])
+        self.assertEqual([x["instruction"] for x in batch], ["先检查错误日志"])
+        self.assertEqual(len(J.pending_instructions(job["id"])), 1,
+                         "动作结果尚未落盘，指令必须仍处于待送达状态")
+        with self.assertRaises(ValueError):
+            J.add_instruction(job["id"], "动作执行中追加的指令")
+
+        recovered = J.recover_interrupted_plan(
+            plan["id"], worker_stopped=True, side_effects_checked=True)
+        self.assertEqual(recovered["resumed"], 1)
+        self.assertFalse(J.get(job["id"])["approved"])
+        J.approve(job["id"])
+        J.start(job["id"])
+        replay_batch = J.begin_action(job["id"])
+        self.assertEqual([x["instruction"] for x in replay_batch], ["先检查错误日志"])
+        J.save_action_checkpoint(
+            job["id"], {"ok": True, "result": "分析完成"},
+            instruction_seqs=[x["seq"] for x in replay_batch])
+        self.assertEqual(J.pending_instructions(job["id"]), [])
+
+
 if __name__ == "__main__":
     unittest.main()
