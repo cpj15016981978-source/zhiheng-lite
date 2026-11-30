@@ -2,6 +2,7 @@
 import pathlib
 import tempfile
 import unittest
+from contextlib import ExitStack
 from unittest import mock
 
 from pai import ocrmypdf_adapter as OA
@@ -35,9 +36,10 @@ class OcrPdfAdapterTest(unittest.TestCase):
             def fake_run(command, **kwargs):
                 out.write_bytes(b"%PDF-1.4 searchable")
                 return mock.Mock(returncode=0)
-            with mock.patch.object(OA.shutil, "which", return_value="/usr/bin/ocrmypdf"), \\
-                 mock.patch.object(OA.subprocess, "run", side_effect=fake_run), \\
-                 mock.patch("pai.exec_guard.audit") as audit:
+            with ExitStack() as stack:
+                stack.enter_context(mock.patch.object(OA.shutil, "which", return_value="/usr/bin/ocrmypdf"))
+                stack.enter_context(mock.patch.object(OA.subprocess, "run", side_effect=fake_run))
+                audit = stack.enter_context(mock.patch("pai.exec_guard.audit"))
                 OA.ocr_pdf(pdf, out)
             self.assertTrue(audit.called)
             self.assertNotIn("private source", repr(audit.call_args))
@@ -50,8 +52,9 @@ class OcrPdfAdapterTest(unittest.TestCase):
             def fake_run(command, **kwargs):
                 out.write_bytes(b"partial")
                 return mock.Mock(returncode=2)
-            with mock.patch.object(OA.shutil, "which", return_value="/usr/bin/ocrmypdf"), \\
-                 mock.patch.object(OA.subprocess, "run", side_effect=fake_run):
+            with ExitStack() as stack:
+                stack.enter_context(mock.patch.object(OA.shutil, "which", return_value="/usr/bin/ocrmypdf"))
+                stack.enter_context(mock.patch.object(OA.subprocess, "run", side_effect=fake_run))
                 with self.assertRaisesRegex(OA.OcrPdfError, "退出码 2"):
                     OA.ocr_pdf(pdf, out)
             self.assertFalse(out.exists())
@@ -64,8 +67,9 @@ class OcrPdfAdapterTest(unittest.TestCase):
             def fake_timeout(command, **kwargs):
                 out.write_bytes(b"partial")
                 raise OA.subprocess.TimeoutExpired(command, 1)
-            with mock.patch.object(OA.shutil, "which", return_value="/usr/bin/ocrmypdf"), \\
-                 mock.patch.object(OA.subprocess, "run", side_effect=fake_timeout):
+            with ExitStack() as stack:
+                stack.enter_context(mock.patch.object(OA.shutil, "which", return_value="/usr/bin/ocrmypdf"))
+                stack.enter_context(mock.patch.object(OA.subprocess, "run", side_effect=fake_timeout))
                 with self.assertRaisesRegex(OA.OcrPdfError, "超时"):
                     OA.ocr_pdf(pdf, out)
             self.assertFalse(out.exists())
@@ -78,8 +82,9 @@ class OcrPdfAdapterTest(unittest.TestCase):
             def fake_run(command, **kwargs):
                 out.write_bytes(b"%PDF-1.4 searchable")
                 return mock.Mock(returncode=0)
-            with mock.patch.object(OA.shutil, "which", return_value="/usr/bin/ocrmypdf"), \\
-                 mock.patch.object(OA.subprocess, "run", side_effect=fake_run):
+            with ExitStack() as stack:
+                stack.enter_context(mock.patch.object(OA.shutil, "which", return_value="/usr/bin/ocrmypdf"))
+                stack.enter_context(mock.patch.object(OA.subprocess, "run", side_effect=fake_run))
                 result = OA.ocr_pdf(pdf, out)
             # resolve() may canonicalize Windows 8.3 paths (RUNNER~1 vs runneradmin).
             self.assertEqual(out.resolve(), pathlib.Path(result))
