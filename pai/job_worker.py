@@ -399,6 +399,9 @@ def _validate_action_output(action_type, output):
         raise ValueError("动作结果必须是对象")
     if output.get("ok") is not True:
         raise ValueError("动作未返回明确的 ok=true 结果")
+    for proposal in output.get("file_proposals") or []:
+        if isinstance(proposal, dict) and proposal.get("error"):
+            raise ValueError("文件提案未能可靠持久化：" + str(proposal.get("error"))[:300])
     try:
         encoded = json.dumps(output, ensure_ascii=False, sort_keys=True,
                              separators=(",", ":"), allow_nan=False)
