@@ -10,7 +10,10 @@ before redistribution.
 | SQLite | local databases | Public Domain |
 | pypdf | PDF text extraction | BSD-3-Clause |
 | python-docx | Word documents | MIT |
-| openpyxl | Excel workbooks | MIT |\n| python-pptx | PowerPoint extraction/generation | MIT |\n| SQLite FTS5 | local full-text index (SQLite feature) | SQLite Public Domain |\n| Windows.Media.Ocr | local Windows OCR API | Windows platform component |
+| openpyxl | Excel workbooks | MIT |
+| python-pptx | PowerPoint extraction/generation | MIT |
+| SQLite FTS5 | local full-text index (SQLite feature) | SQLite Public Domain |
+| Windows.Media.Ocr | local Windows OCR API | Windows platform component |
 | zhconv | Chinese conversion | MIT |
 | vosk | optional ASR | Apache-2.0 |
 | apscheduler | scheduling | MIT |
