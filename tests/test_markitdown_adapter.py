@@ -87,8 +87,11 @@ class MarkItDownSampleTest(unittest.TestCase):
 
     def test_rejects_excessive_total_uncompressed_size_before_conversion(self):
         rng = random.Random(7319)
-        block = rng.randbytes(1024 * 1024)
-        payload = block * 10
+        # Keep the repeated random block inside DEFLATE's 32 KiB window:
+        # expansion exceeds 50 MiB while compressed input remains below 10 MiB
+        # and each member stays below the 20 MiB member limit.
+        block = rng.randbytes(4 * 1024)
+        payload = block * 2304
         data = make_zip([("part-%d.bin" % i, payload, zipfile.ZIP_DEFLATED)
                          for i in range(6)])
         # Exercise the ZIP expansion limit directly: the public adapter's
