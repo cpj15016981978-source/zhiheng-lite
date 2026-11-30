@@ -432,7 +432,38 @@ class PurgeCoverageTest(_TempDB):
                                   "blanked_histories", "blanked_reasons",
                                   "world_entity", "world_relation",
                                   "world_event", "world_belief",
-                                  "memory_item", "memory_notebook", "agent_experiences"})
+                                  "memory_item", "memory_notebook", "agent_experiences",
+                                  "doc_index"})
+
+
+
+
+class TestDocumentIndexPurge(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.old_doc_db = os.environ.get("PAI_DOC_DB")
+        os.environ["PAI_DOC_DB"] = os.path.join(self.tmp.name, "documents.db")
+        self.m = Memory(os.path.join(self.tmp.name, "memory.db"))
+        self.addCleanup(self.m.close)
+
+    def tearDown(self):
+        if self.old_doc_db is None:
+            os.environ.pop("PAI_DOC_DB", None)
+        else:
+            os.environ["PAI_DOC_DB"] = self.old_doc_db
+
+    def test_purge_removes_matching_document_text_and_fts(self):
+        from pai import doc_index as DI
+        hit = DI.index("profile-a", "secrets.md", "客户密钥 sk-UNIT-7f3a 不应保留")
+        keep = DI.index("profile-b", "notes.md", "普通会议记录")
+        counts = self.m.purge(r"sk-UNIT-[0-9a-f]+")
+        self.assertEqual(counts["doc_index"], 1)
+        self.assertEqual(DI.list_docs("profile-a"), [])
+        self.assertEqual(DI.search_all("profile-a", "客户密钥"), [])
+        self.assertEqual(len(DI.list_docs("profile-b")), 1)
+        self.assertEqual(DI.list_docs("profile-b")[0]["id"], keep["doc_id"])
+
 
 
 if __name__ == "__main__":
