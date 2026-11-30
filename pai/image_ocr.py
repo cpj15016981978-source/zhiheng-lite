@@ -94,6 +94,15 @@ def extract(data, suffix=".png"):
     except OSError as exc:
         raise OcrError("OCR 运行环境不可用：%s" % type(exc).__name__) from None
     finally:
+        try:
+            tmp.close()
+        except OSError:
+            pass
+        if out is not None:
+            try:
+                out.close()
+            except OSError:
+                pass
         for name in (tmp.name, out.name if out is not None else None):
             if not name:
                 continue
