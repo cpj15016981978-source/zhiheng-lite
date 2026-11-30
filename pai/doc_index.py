@@ -17,6 +17,7 @@ CAPABILITY = {
     "switch_env": "NONE",
     "default_on": True,
     "stores_user_text": True,
+    "text_hosts_ref": "pai/memory.py:_TEXT_HOSTS",
     "network": False,
     "degrade": "FTS5 不可用时退回本地关键词打分；空文档/超限文档明确报错",
     "approval": "ADR-046：本地单用户检索登记，不发明新开关",
