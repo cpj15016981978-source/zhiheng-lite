@@ -35,8 +35,8 @@ class OcrPdfAdapterTest(unittest.TestCase):
             def fake_run(command, **kwargs):
                 out.write_bytes(b"%PDF-1.4 searchable")
                 return mock.Mock(returncode=0)
-            with mock.patch.object(OA.shutil, "which", return_value="/usr/bin/ocrmypdf"), \
-                 mock.patch.object(OA.subprocess, "run", side_effect=fake_run), \
+            with mock.patch.object(OA.shutil, "which", return_value="/usr/bin/ocrmypdf"), \\
+                 mock.patch.object(OA.subprocess, "run", side_effect=fake_run), \\
                  mock.patch("pai.exec_guard.audit") as audit:
                 OA.ocr_pdf(pdf, out)
             self.assertTrue(audit.called)
@@ -50,7 +50,7 @@ class OcrPdfAdapterTest(unittest.TestCase):
             def fake_run(command, **kwargs):
                 out.write_bytes(b"partial")
                 return mock.Mock(returncode=2)
-            with mock.patch.object(OA.shutil, "which", return_value="/usr/bin/ocrmypdf"), \
+            with mock.patch.object(OA.shutil, "which", return_value="/usr/bin/ocrmypdf"), \\
                  mock.patch.object(OA.subprocess, "run", side_effect=fake_run):
                 with self.assertRaisesRegex(OA.OcrPdfError, "退出码 2"):
                     OA.ocr_pdf(pdf, out)
@@ -64,7 +64,7 @@ class OcrPdfAdapterTest(unittest.TestCase):
             def fake_timeout(command, **kwargs):
                 out.write_bytes(b"partial")
                 raise OA.subprocess.TimeoutExpired(command, 1)
-            with mock.patch.object(OA.shutil, "which", return_value="/usr/bin/ocrmypdf"), \
+            with mock.patch.object(OA.shutil, "which", return_value="/usr/bin/ocrmypdf"), \\
                  mock.patch.object(OA.subprocess, "run", side_effect=fake_timeout):
                 with self.assertRaisesRegex(OA.OcrPdfError, "超时"):
                     OA.ocr_pdf(pdf, out)
@@ -78,9 +78,11 @@ class OcrPdfAdapterTest(unittest.TestCase):
             def fake_run(command, **kwargs):
                 out.write_bytes(b"%PDF-1.4 searchable")
                 return mock.Mock(returncode=0)
-            with mock.patch.object(OA.shutil, "which", return_value="/usr/bin/ocrmypdf"), \
+            with mock.patch.object(OA.shutil, "which", return_value="/usr/bin/ocrmypdf"), \\
                  mock.patch.object(OA.subprocess, "run", side_effect=fake_run):
-                self.assertEqual(str(out), OA.ocr_pdf(pdf, out))
+                result = OA.ocr_pdf(pdf, out)
+            # resolve() may canonicalize Windows 8.3 paths (RUNNER~1 vs runneradmin).
+            self.assertEqual(out.resolve(), pathlib.Path(result))
             self.assertTrue(out.is_file())
 
 
