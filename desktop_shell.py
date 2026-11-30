@@ -53,7 +53,7 @@ def _edge_path():
 
 
 def _open_external(port):
-    url = "http://%s:%d/app" % (HOST, port)
+    url = "http://%s:%d/chat" % (HOST, port)
     edge = _edge_path()
     if edge:
         os.spawnl(os.P_NOWAIT, edge, edge, "--app=" + url)
@@ -186,7 +186,7 @@ class Shell:
             return 0
         self.ensure_server()
         self.window = webview.create_window(
-            "知衡", "http://%s:%d/app" % (HOST, self.port),
+            "知衡", "http://%s:%d/chat" % (HOST, self.port),
             width=1280, height=860, min_size=(960, 640),
             background_color="#0b1118" if self.theme == "dark" else "#f3eee4",
             confirm_close=True,

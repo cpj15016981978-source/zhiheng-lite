@@ -6,7 +6,7 @@
   const $ = (id) => document.getElementById(id);
   const STORE = "chuixue.sessions.v1";
   const MAX_SESSIONS = 20;
-  const state = { sessions: [], activeId: null, sending: false, health: null, historyFilter: "all" };
+  const state = { sessions: [], activeId: null, activeRequests: 0, health: null, historyFilter: "all" };
 
   function el(tag, cls, text) {
     const n = document.createElement(tag);
@@ -259,14 +259,13 @@
   }
 
   async function send() {
-    if (state.sending) return;
     const input = $("input");
     const text = input.value.trim();
     if (!text) return;
     input.value = "";
-    state.sending = true;
-    $("send").disabled = true;
-    setStatus("streaming", "busy");
+    state.activeRequests += 1;
+    $("send").disabled = false;
+    setStatus("处理中 " + state.activeRequests + " 条", "busy");
     add("user", text);
 
     const s = ensureSession();
@@ -278,13 +277,14 @@
     function finish(err) {
       if (finished) return;
       finished = true;
-      state.sending = false;
+      state.activeRequests = Math.max(0, state.activeRequests - 1);
       $("send").disabled = false;
       if (err) {
         assistant.text = "出错了：" + err;
         setStatus("error", "bad");
       } else {
-        setStatus("idle");
+        setStatus(state.activeRequests ? "处理中 " + state.activeRequests + " 条" : "idle",
+                  state.activeRequests ? "busy" : "");
       }
       s.updatedAt = now();
       save();

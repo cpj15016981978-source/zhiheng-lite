@@ -176,7 +176,7 @@ GATED_PREFIXES = (
     "/api/custom_models", "/api/models/", "/api/network/", "/api/desktop/",
     "/api/browser/", "/api/mcp/", "/api/code/", "/api/persona/",
     "/api/agents/", "/api/jobs/", "/api/workspaces/", "/api/memory_candidates/",
-    "/api/privacy/", "/api/collaborator/", "/api/app/tasks/",
+    "/api/privacy/", "/api/collaborator/",
 )
 COORD_READ_ONLY = ("read_text", "list_dir", "summarize_file")
 
@@ -253,7 +253,7 @@ def _startup_step(name, fn, critical=False):
 AGENTD_TOKEN = os.environ.get("PAI_AGENTD_TOKEN_QODER", "")
 M1_DIR = Path(__file__).resolve().parent / "web"
 PAGES = {
-    "/app": "app_window.html", "/chat": "chat.html", "/approvals": "approvals.html",
+    "/chat": "chat.html", "/approvals": "approvals.html",
     "/templates": "templates.html", "/graph": "graph.html",
     "/mcp": "mcp.html", "/plans": "plans.html", "/files": "files.html",
     "/coordinator": "coordinator.html",
@@ -1083,18 +1083,6 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/jobs":
             self._send(200, {"enabled": JR.enabled(), "items": JR.list_jobs(),
                              "worker": JW.status()})
-        elif self.path == "/api/app/tasks":
-            self._send(200, {"ok": True, "items": JR.list_jobs()})
-        elif self.path.startswith("/api/app/tasks/"):
-            parts = self.path.split("/")
-            jid = parts[4] if len(parts) > 4 else ""
-            row = JR.get(jid) if jid else None
-            if not row:
-                self._send(404, {"ok": False, "error": "task not found"})
-            else:
-                self._send(200, {"ok": True, "task": row,
-                                 "events": JR.events(jid),
-                                 "pending_instructions": JR.pending_instructions(jid)})
         elif self.path == "/api/jobs/worker/status":
             self._send(200, JW.status())
         elif self.path.startswith("/api/jobs/"):
@@ -1405,29 +1393,12 @@ class Handler(BaseHTTPRequestHandler):
                                            "completion_tokens": max(1, int((out[0] or {}).get("completion_tokens") or len(text) // 2) if out else 1),
                                            "total_tokens": max(1, int((out[0] or {}).get("tokens") or (len(prompt) + len(text)) // 2) if out else 1)}})
                 return
-            if self.path == "/api/app/chat":
-                text = str(payload.get("text") or "").strip()
-                if not text:
-                    self._send(400, {"ok": False, "error": "消息不能为空"})
-                    return
-                if len(text) > 4000:
-                    self._send(413, {"ok": False, "error": "消息超过 4000 字"})
-                    return
-                self._sse_chat(text, model=payload.get("model") or None)
-                return
-            if self.path == "/api/events":
-                text = str(payload.get("text") or "").strip()
-                if not text:
-                    self._send(400, {"error": "没内容"})
-                    return
-                self._sse_chat(text[:4000], model=payload.get("model") or None)
-                return
-            if self.path.startswith("/api/app/tasks/") and self.path.endswith("/instructions"):
-                parts = self.path.split("/")
-                jid = parts[4] if len(parts) > 5 else ""
+            if self.path.startswith("/api/jobs/") and self.path.rstrip("/").endswith("/instructions"):
+                parts = urllib.parse.urlsplit(self.path).path.strip("/").split("/")
+                jid = parts[2] if len(parts) == 4 else ""
                 try:
-                    out = JR.add_instruction(jid, payload.get("instruction"), by="app_window")
-                    EG.audit("app_task_instruction", "low", "allow", "job", jid)
+                    out = JR.add_instruction(jid, payload.get("instruction"), by="chat")
+                    EG.audit("job_instruction", "low", "allow", "job", jid)
                     self._send(202, out)
                 except KeyError:
                     self._send(404, {"ok": False, "error": "task not found"})
@@ -1435,6 +1406,13 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(503, {"ok": False, "error": str(exc)})
                 except ValueError as exc:
                     self._send(400, {"ok": False, "error": str(exc)})
+                return
+            if self.path == "/api/events":
+                text = str(payload.get("text") or "").strip()
+                if not text:
+                    self._send(400, {"error": "没内容"})
+                    return
+                self._sse_chat(text[:4000], model=payload.get("model") or None)
                 return
             if self.path == "/api/collaborator/task":
                 try:
