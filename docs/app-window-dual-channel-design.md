@@ -53,3 +53,15 @@ Do not create an App-only page, App-only API family, or parallel conversation ru
 ## Rollback
 
 Revert the core chat-controller and task-contract changes only. Do not introduce or retain an App-only route as a fallback.
+
+
+## Model-call scheduling
+
+- The existing `pai/model_gateway.py` is the single process-wide model execution boundary. Every call through `M10.complete` acquires its shared model slot.
+- Ordinary conversation uses the default `interactive` priority. The existing Worker marks its execution context as `background`; its model calls enter the same queue at lower priority.
+- A provider call is atomic from the scheduler's perspective. When it completes, the slot is released; waiting interactive turns are selected before background work. After a bounded burst of interactive calls, one waiting background call is admitted to prevent starvation.
+- The scheduler is process-local and serializes access to one shared local/provider execution path. It does not create extra model capacity, bypass provider limits, or start additional paid calls.
+- It cannot interrupt an already-running provider generation. Therefore the maximum interactive wait is bounded by the current in-flight provider call plus queueing, not by forcibly preempting tokens.
+- Long-running analysis must be represented as multiple approved, checkpointed task steps. Each step may perform one model call and then yield the slot; the Worker must persist its checkpoint before the next step. A monolithic single model call cannot provide mid-call conversational preemption.
+- Keep the chat-level `_GEN_LOCK` for shared Orchestrator/Memory safety. It serializes chat turns with one another; it must not wrap background work or the global model scheduler. The model slot is acquired inside the gateway, at each model-call boundary.
+- Before enabling this path in production, verify that every model call (including fallback paths) passes through M10 or explicitly acquires the same slot. Direct uncoordinated provider calls are a regression.

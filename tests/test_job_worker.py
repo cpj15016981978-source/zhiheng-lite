@@ -101,14 +101,17 @@ class JobWorkerTest(unittest.TestCase):
                        action_payload={"goal": "完成任务", "step": "第一步"})
         J.add_instruction(job["id"], "优先核对日志", by="Boss")
         prompts = []
+        priorities = []
         def fake_complete(prompt):
             prompts.append(prompt)
+            priorities.append(W.M10.current_model_priority())
             return [{"output": "步骤结果", "tokens": 12, "cost": 0}]
         J.approve(job["id"])
         with mock.patch.object(W.AIP, "complete", side_effect=fake_complete):
             out = W.run_once(dry_run=False, job_id=job["id"])
         self.assertTrue(out["ok"])
         self.assertIn("优先核对日志", prompts[0])
+        self.assertEqual(priorities, ["background"])
         self.assertEqual(J.pending_instructions(job["id"]), [])
         consumed = [e for e in J.events(job["id"]) if e["type"] == "instruction_consumed"]
         self.assertEqual(len(consumed), 1)
