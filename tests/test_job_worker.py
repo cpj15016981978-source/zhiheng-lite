@@ -167,10 +167,13 @@ class JobWorkerTest(unittest.TestCase):
         J.approve(job["id"])
         output = "[写文件: report.md]\\n第一版\\n[/写文件]"
         with mock.patch.object(W.AIP, "complete",
-                               return_value=[{"output": output, "tokens": 8, "cost": 0}]):
+                               return_value=[{"output": output, "tokens": 8, "cost": 0}]), \\
+             mock.patch.object(J, "create_file_proposal",
+                               side_effect=RuntimeError("模拟提案持久化失败")):
             first = W.run_once(dry_run=False, job_id=job["id"])
-        self.assertTrue(first["ok"])
-        self.assertEqual(len(J.list_file_proposals()), 1)
+        self.assertFalse(first["ok"])
+        self.assertNotEqual(J.get(job["id"])["status"], "done")
+        self.assertIsNone(J.action_checkpoint(job["id"]))
 
 if __name__ == "__main__":
     unittest.main()
