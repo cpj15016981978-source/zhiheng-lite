@@ -7,7 +7,10 @@ generated image-only PDF and verifies that the output contains searchable text.
 from __future__ import annotations
 
 import tempfile
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PIL import Image, ImageDraw, ImageFont
 from pypdf import PdfReader

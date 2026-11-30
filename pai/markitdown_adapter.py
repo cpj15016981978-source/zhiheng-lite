@@ -44,7 +44,8 @@ def _validate_epub_zip(data):
                 if not name or "\x00" in name or "\\" in name:
                     raise MarkItDownError("EPUB ZIP 包含非法路径")
                 path = PurePosixPath(name)
-                if path.is_absolute() or any(part in ("", ".", "..") for part in name.split("/")):
+                raw_parts = name.rstrip("/").split("/")
+                if path.is_absolute() or not raw_parts or any(part in ("", ".", "..") for part in raw_parts):
                     raise MarkItDownError("EPUB ZIP 包含不安全路径")
                 if path.parts and ":" in path.parts[0]:
                     raise MarkItDownError("EPUB ZIP 包含不安全路径")

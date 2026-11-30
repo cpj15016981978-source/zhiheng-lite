@@ -2,6 +2,7 @@
 """EPUB ZIP preflight security tests and structured HTML/EPUB fixtures."""
 import io
 import importlib.util
+import random
 import unittest
 import zipfile
 from unittest import mock
@@ -81,10 +82,11 @@ class MarkItDownSampleTest(unittest.TestCase):
         self.assert_epub_rejected(make_zip(entries), "条目数量")
 
     def test_rejects_excessive_total_uncompressed_size_before_conversion(self):
-        payload = b"x" * (MDA.MAX_EPUB_MEMBER // 2)
-        data = make_zip([("a.bin", payload, zipfile.ZIP_STORED),
-                         ("b.bin", payload, zipfile.ZIP_STORED),
-                         ("c.bin", payload, zipfile.ZIP_STORED)])
+        rng = random.Random(7319)
+        block = rng.randbytes(1024 * 1024)
+        payload = block * 10
+        data = make_zip([("part-%d.bin" % i, payload, zipfile.ZIP_DEFLATED)
+                         for i in range(6)])
         self.assert_epub_rejected(data, "总解压大小")
 
     def test_rejects_oversized_single_member_before_conversion(self):
