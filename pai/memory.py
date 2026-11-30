@@ -125,7 +125,6 @@ CAPABILITY = {
     "switch_env": "NONE",
     "default_on": True,
     "stores_user_text": True,
-    "text_hosts_ref": "pai/memory.py:_TEXT_HOSTS",
     "network": False,
     "degrade": "库打不开/表缺 = 直接抛错，不静默兜底：地基不能假装还在记住",
     "text_hosts_ref": "pai/memory.py:_TEXT_HOSTS",
