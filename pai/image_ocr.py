@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """离线图片 OCR：Windows.Media.Ocr，只在本机跑，不出网。
 
-不是视觉理解；离线时把图片里的文字读出来。
+不是视觉理解；离线时把图片里的文字读出来。输入大小、像素和输出均有上限。
 """
 from __future__ import annotations
 
@@ -10,17 +10,24 @@ import pathlib
 import subprocess
 import tempfile
 
+MAX_BYTES = 10 * 1024 * 1024
+MAX_PIXELS = 40_000_000
+MAX_SIDE = 10_000
+MAX_TEXT = 16_000
+ALLOWED_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff"}
+
 CAPABILITY = {
     "name": "离线图片 OCR",
     "switch_env": "NONE",
     "default_on": True,
     "stores_user_text": False,
     "network": False,
-    "degrade": "非 Windows/没中文 OCR/识别为空=OcrError；只处理本地临时图片，不出网",
+    "degrade": "非 Windows/没中文 OCR/识别为空/图片超限=OcrError；只处理本地临时图片，不出网",
     "approval": "ADR-046：没有开关的既成常开登记，不发明新开关",
 }
 
-PS = r"""Add-Type -AssemblyName System.Runtime.WindowsRuntime
+PS = r"""$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
 function Await($op, $type) {
   $asTask = $asTaskGeneric.MakeGenericMethod($type)
@@ -34,8 +41,13 @@ function Await($op, $type) {
 $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($env:IMG)) ([Windows.Storage.StorageFile])
 $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
 $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+if ($decoder.PixelWidth -gt 10000 -or $decoder.PixelHeight -gt 10000 -or
+    ([long]$decoder.PixelWidth * [long]$decoder.PixelHeight) -gt 40000000) {
+  throw 'Image dimensions exceed OCR limits'
+}
 $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
 $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+if ($null -eq $engine) { throw 'No OCR language is available' }
 $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
 [IO.File]::WriteAllText($env:OUT, $result.Text, [Text.Encoding]::UTF8)
 """
@@ -48,6 +60,14 @@ class OcrError(ValueError):
 def extract(data, suffix=".png"):
     if not data:
         raise OcrError("图片为空")
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise OcrError("图片数据格式错误")
+    data = bytes(data)
+    if len(data) > MAX_BYTES:
+        raise OcrError("图片超过 10MB")
+    suffix = str(suffix or ".png").lower()
+    if suffix not in ALLOWED_SUFFIXES:
+        raise OcrError("不支持的图片格式")
     tmp = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)
     out = tempfile.NamedTemporaryFile(suffix=".txt", delete=False)
     tmp.write(data)
@@ -56,14 +76,21 @@ def extract(data, suffix=".png"):
     try:
         env = dict(os.environ, IMG=tmp.name, OUT=out.name)
         proc = subprocess.run(
-            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", PS],
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", PS],
             env=env, capture_output=True, timeout=60)
-        text = pathlib.Path(out.name).read_text(encoding="utf-8", errors="replace").lstrip("\ufeff").strip()
+        if proc.returncode != 0:
+            raise OcrError("OCR 引擎执行失败（请检查 Windows OCR 语言组件）")
+        text = pathlib.Path(out.name).read_text(
+            encoding="utf-8", errors="replace").lstrip("\ufeff").strip()
         if not text:
             raise OcrError("没有识别到文字")
-        return text[:16000]
+        return text[:MAX_TEXT]
     except subprocess.TimeoutExpired:
         raise OcrError("OCR 超时") from None
+    except OcrError:
+        raise
+    except OSError as exc:
+        raise OcrError("OCR 运行环境不可用：%s" % type(exc).__name__) from None
     finally:
         for name in (tmp.name, out.name):
             try:
