@@ -254,11 +254,18 @@ def add_instruction(job_id, text, by="user"):
             raise KeyError(jid)
         if row["status"] in TERMINAL:
             raise ValueError("作业已结束，不能追加指令：%s" % row["status"])
-        checkpoint = c.execute(
-            "SELECT 1 FROM job_events WHERE job_id=? AND type='action_checkpoint' LIMIT 1",
-            (jid,)).fetchone()
-        if checkpoint:
-            raise ValueError("动作结果已持久化；追加要求必须建立新的后续步骤")
+        events = c.execute(
+            "SELECT seq,type FROM job_events WHERE job_id=? ORDER BY seq",
+            (jid,)).fetchall()
+        last_recovery = max((int(e["seq"]) for e in events
+                             if e["type"] == "interrupted_recovered"), default=0)
+        action_started = any(
+            e["type"] == "action_started" and int(e["seq"]) > last_recovery
+            for e in events)
+        checkpoint = any(e["type"] == "action_checkpoint" for e in events)
+        if checkpoint or action_started:
+            raise ValueError(
+                "当前步骤已开始执行；请在下一安全步骤追加要求，避免要求落在动作执行窗口")
         _add(c, jid, "instruction_received", {
             "instruction": instruction, "by": str(by or "user")[:80],
             "delivery": "pending_checkpoint",
@@ -280,22 +287,24 @@ def pending_instructions(job_id):
             and (e.get("payload") or {}).get("delivery") == "pending_checkpoint"]
 
 
-def consume_instructions(job_id):
-    """读取待注入指令，但不提前标记消费；只有动作结果持久化后才确认消费。"""
+def begin_action(job_id):
+    """原子读取当前待处理指令并标记动作开始；动作结果提交前不消费指令。"""
     jid = str(job_id or "").strip()
     if not jid:
         raise ValueError("job_id 不能为空")
-    with closing(_conn()) as c:
+    with closing(_conn()) as c, c:
         row = c.execute("SELECT status FROM jobs WHERE id=?", (jid,)).fetchone()
         if not row:
             raise KeyError(jid)
         if row["status"] != "running":
-            raise ValueError("只能在运行中作业的安全检查点读取指令")
-        rows = c.execute("SELECT * FROM job_events WHERE job_id=? AND type='instruction_received' ORDER BY seq",
-                         (jid,)).fetchall()
+            raise ValueError("只能在运行中作业的安全检查点开始动作")
+        rows = c.execute(
+            "SELECT * FROM job_events WHERE job_id=? AND type='instruction_received' ORDER BY seq",
+            (jid,)).fetchall()
         consumed = set()
-        for event in c.execute("SELECT payload FROM job_events WHERE job_id=? AND type='instruction_consumed'",
-                               (jid,)).fetchall():
+        for event in c.execute(
+            "SELECT payload FROM job_events WHERE job_id=? AND type='instruction_consumed'",
+            (jid,)).fetchall():
             try:
                 consumed.update(json.loads(event["payload"] or "{}").get("event_seqs") or [])
             except Exception:
@@ -311,7 +320,16 @@ def consume_instructions(job_id):
             if payload.get("delivery") == "pending_checkpoint":
                 pending.append({"seq": event["seq"], "instruction": payload.get("instruction", ""),
                                 "by": payload.get("by", "")})
+        _add(c, jid, "action_started", {
+            "instruction_event_seqs": [item["seq"] for item in pending],
+            "checkpoint": "pre_action",
+        })
     return pending
+
+
+def consume_instructions(job_id):
+    """兼容旧调用：读取当前待处理指令，不提前标记消费。"""
+    return pending_instructions(job_id)
 
 
 def action_checkpoint(job_id):
