@@ -76,6 +76,11 @@ def _text_from_pptx(data):
 def extract(name, data):
     if not data:
         raise ExtractError("文件为空")
+    try:
+        from pai import exec_guard as EG
+        EG.audit("file_read", "low", "allow", str(name)[:200], "bytes=%d" % len(data))
+    except Exception:
+        pass
     if len(data) > MAX_BYTES:
         raise ExtractError("文件超过 10MB")
     ext = pathlib.Path(str(name or "")).suffix.lower()
@@ -159,11 +164,6 @@ def ingest_inbox(filename, root=None):
     if not p.is_file():
         raise ExtractError("收件箱里没有这个文件")
     data = p.read_bytes()
-    try:
-        from pai import exec_guard as EG
-        EG.audit("file_read", "low", "allow", name, "bytes=%d" % len(data))
-    except Exception:
-        pass
     text = extract(name, data)
     content = "# 导入：%s\n\n%s\n" % (name, text[:MAX_CHARS])
     stem = pathlib.Path(name).stem
