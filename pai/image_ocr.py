@@ -41,8 +41,8 @@ function Await($op, $type) {
 $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($env:IMG)) ([Windows.Storage.StorageFile])
 $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
 $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-if ($decoder.PixelWidth -gt 10000 -or $decoder.PixelHeight -gt 10000 -or
-    ([long]$decoder.PixelWidth * [long]$decoder.PixelHeight) -gt 40000000) {
+if ($decoder.PixelWidth -gt [int]$env:MAX_SIDE -or $decoder.PixelHeight -gt [int]$env:MAX_SIDE -or
+    ([long]$decoder.PixelWidth * [long]$decoder.PixelHeight) -gt [long]$env:MAX_PIXELS) {
   throw 'Image dimensions exceed OCR limits'
 }
 $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
@@ -69,12 +69,14 @@ def extract(data, suffix=".png"):
     if suffix not in ALLOWED_SUFFIXES:
         raise OcrError("不支持的图片格式")
     tmp = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)
-    out = tempfile.NamedTemporaryFile(suffix=".txt", delete=False)
-    tmp.write(data)
-    tmp.close()
-    out.close()
+    out = None
     try:
-        env = dict(os.environ, IMG=tmp.name, OUT=out.name)
+        tmp.write(data)
+        tmp.close()
+        out = tempfile.NamedTemporaryFile(suffix=".txt", delete=False)
+        out.close()
+        env = dict(os.environ, IMG=tmp.name, OUT=out.name,
+                   MAX_SIDE=str(MAX_SIDE), MAX_PIXELS=str(MAX_PIXELS))
         proc = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", PS],
             env=env, capture_output=True, timeout=60)
@@ -92,7 +94,9 @@ def extract(data, suffix=".png"):
     except OSError as exc:
         raise OcrError("OCR 运行环境不可用：%s" % type(exc).__name__) from None
     finally:
-        for name in (tmp.name, out.name):
+        for name in (tmp.name, out.name if out is not None else None):
+            if not name:
+                continue
             try:
                 os.unlink(name)
             except OSError:
