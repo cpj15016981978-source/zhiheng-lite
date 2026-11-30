@@ -42,6 +42,34 @@ class OcrPdfAdapterTest(unittest.TestCase):
             self.assertTrue(audit.called)
             self.assertNotIn("private source", repr(audit.call_args))
 
+    def test_nonzero_exit_removes_partial_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = pathlib.Path(tmp) / "source.pdf"
+            out = pathlib.Path(tmp) / "out.pdf"
+            pdf.write_bytes(b"%PDF-1.4 fake")
+            def fake_run(command, **kwargs):
+                out.write_bytes(b"partial")
+                return mock.Mock(returncode=2)
+            with mock.patch.object(OA.shutil, "which", return_value="/usr/bin/ocrmypdf"), \\
+                 mock.patch.object(OA.subprocess, "run", side_effect=fake_run):
+                with self.assertRaisesRegex(OA.OcrPdfError, "退出码 2"):
+                    OA.ocr_pdf(pdf, out)
+            self.assertFalse(out.exists())
+
+    def test_timeout_removes_partial_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = pathlib.Path(tmp) / "source.pdf"
+            out = pathlib.Path(tmp) / "out.pdf"
+            pdf.write_bytes(b"%PDF-1.4 fake")
+            def fake_timeout(command, **kwargs):
+                out.write_bytes(b"partial")
+                raise OA.subprocess.TimeoutExpired(command, 1)
+            with mock.patch.object(OA.shutil, "which", return_value="/usr/bin/ocrmypdf"), \\
+                 mock.patch.object(OA.subprocess, "run", side_effect=fake_timeout):
+                with self.assertRaisesRegex(OA.OcrPdfError, "超时"):
+                    OA.ocr_pdf(pdf, out)
+            self.assertFalse(out.exists())
+
     def test_success_records_local_output(self):
         with tempfile.TemporaryDirectory() as tmp:
             pdf = pathlib.Path(tmp) / "source.pdf"
