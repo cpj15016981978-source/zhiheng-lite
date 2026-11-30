@@ -1,0 +1,100 @@
+# -*- coding: utf-8 -*-
+"""长计划断点恢复验收：独立 SQLite、模拟模型调用，不访问真实用户数据。"""
+import importlib
+import os
+import pathlib
+import tempfile
+import unittest
+from unittest import mock
+from pai import job_runner as J
+from pai import job_worker as W
+
+class LongPlanRecoveryAcceptanceTest(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = pathlib.Path(self.td.name) / "isolated-jobs.db"
+        self.env = mock.patch.dict(os.environ, {"PAI_JOB_RUNNER": "on", "PAI_JOB_WORKER": "on", "PAI_JOB_ROOTS": self.td.name})
+        self.env.start()
+        self.db_patch = mock.patch.object(J, "DB_PATH", self.db)
+        self.db_patch.start()
+
+    def tearDown(self):
+        self.db_patch.stop()
+        self.env.stop()
+        self.td.cleanup()
+
+    def make_plan(self, label):
+        plan = J.create_plan(label, ["步骤一", "步骤二", "步骤三"])
+        jobs = []
+        previous = ""
+        for index, step in enumerate(plan["steps"]):
+            job = J.create(title=step, prompt=step, action_type="agent_step", action_payload={"goal": label, "step": step}, depends_on=previous, plan_id=plan["id"], step_index=index)
+            jobs.append(job)
+            previous = job["id"]
+        J.update_plan(plan["id"], "running")
+        return plan, jobs
+
+    def test_three_steps_survive_worker_restart_and_finish(self):
+        plan, jobs = self.make_plan("三步正常恢复")
+        J.approve(jobs[0]["id"])
+        with mock.patch.object(W.AIP, "complete", return_value=[{"output": "第一步完成", "tokens": 5, "cost": 0}]) as model:
+            self.assertTrue(W.run_once(dry_run=False, job_id=jobs[0]["id"])["ok"])
+        self.assertEqual(model.call_count, 1)
+        self.assertEqual(J.get(jobs[0]["id"])["status"], "done")
+        importlib.reload(W)
+        self.assertEqual(J.get(jobs[0]["id"])["status"], "done")
+        blocked = W.run_once(dry_run=False, job_id=jobs[1]["id"])
+        self.assertEqual(blocked["claimed"], 0, "未批准步骤不得执行")
+        self.assertEqual(J.get(jobs[0]["id"])["status"], "done")
+        J.approve(jobs[1]["id"])
+        with mock.patch.object(W.AIP, "complete", return_value=[{"output": "第二步完成", "tokens": 5, "cost": 0}]):
+            self.assertTrue(W.run_once(dry_run=False, job_id=jobs[1]["id"])["ok"])
+        self.assertEqual(J.get(jobs[0]["id"])["status"], "done", "不得重复执行第一步")
+        J.approve(jobs[2]["id"])
+        with mock.patch.object(W.AIP, "complete", return_value=[{"output": "第三步完成", "tokens": 5, "cost": 0}]):
+            self.assertTrue(W.run_once(dry_run=False, job_id=jobs[2]["id"])["ok"])
+        trace = J.trajectory(plan["id"])
+        self.assertTrue(trace["ok"])
+        self.assertEqual([s["status"] for s in trace["steps"]], ["done", "done", "done"])
+        self.assertEqual([s["step_index"] for s in trace["steps"]], [0, 1, 2])
+        self.assertEqual(J.get_plan(plan["id"])["status"], "done")
+        for job in jobs:
+            self.assertIn("finished", [e["type"] for e in J.events(job["id"])])
+
+    def test_second_step_failure_retries_then_requires_reapproval(self):
+        plan, jobs = self.make_plan("第二步失败恢复")
+        J.approve(jobs[0]["id"])
+        with mock.patch.object(W.AIP, "complete", return_value=[{"output": "第一步完成", "tokens": 5, "cost": 0}]):
+            self.assertTrue(W.run_once(dry_run=False, job_id=jobs[0]["id"])["ok"])
+        J.approve(jobs[1]["id"])
+        for attempt in range(3):
+            with mock.patch.object(W.AIP, "complete", side_effect=RuntimeError("模拟第二步失败")):
+                self.assertFalse(W.run_once(dry_run=False, job_id=jobs[1]["id"])["ok"])
+            self.assertEqual(J.get(jobs[1]["id"])["attempts"], attempt + 1)
+        self.assertEqual(J.get(jobs[1]["id"])["status"], "failed")
+        self.assertEqual(J.get_plan(plan["id"])["status"], "failed")
+        self.assertEqual(J.get(jobs[0]["id"])["status"], "done")
+        resumed = J.resume_plan(plan["id"])
+        self.assertEqual(resumed["resumed"], 1)
+        step2 = J.get(jobs[1]["id"])
+        self.assertEqual(step2["status"], "pending")
+        self.assertFalse(step2["approved"])
+        self.assertEqual(step2["attempts"], 0)
+        self.assertEqual(J.get(jobs[0]["id"])["status"], "done")
+        self.assertEqual(W.run_once(dry_run=False, job_id=jobs[1]["id"])["claimed"], 0)
+        J.approve(jobs[1]["id"])
+        with mock.patch.object(W.AIP, "complete", return_value=[{"output": "第二步恢复完成", "tokens": 5, "cost": 0}]):
+            self.assertTrue(W.run_once(dry_run=False, job_id=jobs[1]["id"])["ok"])
+        J.approve(jobs[2]["id"])
+        with mock.patch.object(W.AIP, "complete", return_value=[{"output": "第三步完成", "tokens": 5, "cost": 0}]):
+            self.assertTrue(W.run_once(dry_run=False, job_id=jobs[2]["id"])["ok"])
+        self.assertEqual(J.get_plan(plan["id"])["status"], "done")
+        self.assertEqual(J.get(jobs[0]["id"])["attempts"], 0)
+        event_types = [e["type"] for e in J.events(jobs[1]["id"])]
+        self.assertIn("retry", event_types)
+        self.assertIn("failed", event_types)
+        self.assertIn("resumed_by_user", event_types)
+        self.assertIn("finished", event_types)
+
+if __name__ == "__main__":
+    unittest.main()
