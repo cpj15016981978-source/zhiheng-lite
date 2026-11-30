@@ -50,6 +50,16 @@ class ImageOcrTest(unittest.TestCase):
         self.assertTrue(paths)
         self.assertTrue(all(not os.path.exists(path) for path in paths))
 
+    def test_tesseract_backend_reports_missing_optional_dependency(self):
+        import sys
+        with mock.patch.dict(sys.modules, {"pytesseract": None, "PIL": None}):
+            with self.assertRaisesRegex(OCR.OcrError, "requirements-ocr.txt"):
+                OCR.extract(b"image", ".png", backend="tesseract")
+
+    def test_unknown_backend_rejected(self):
+        with self.assertRaisesRegex(OCR.OcrError, "未知 OCR 后端"):
+            OCR.extract(b"image", ".png", backend="remote")
+
     def test_timeout_is_reported_and_temp_files_are_removed(self):
         paths = []
 
