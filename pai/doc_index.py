@@ -273,3 +273,35 @@ def search_all(profile, query, k=5):
 
 def search(profile, doc_id, query, k=5):
     return _search(profile, query, doc_id=doc_id, k=k)
+
+
+def purge_text(pattern):
+    """按遗忘正则删除命中的文档及其分块/FTS，覆盖独立文档数据库。"""
+    rx = re.compile(pattern)
+    c = _conn()
+    try:
+        rows = c.execute("select id,name from documents").fetchall()
+        doomed = []
+        for row in rows:
+            if rx.search(row["name"] or ""):
+                doomed.append(row["id"])
+                continue
+            chunks = c.execute(
+                "select text from chunks where doc_id=?", (row["id"],)
+            ).fetchall()
+            if any(rx.search(chunk["text"] or "") for chunk in chunks):
+                doomed.append(row["id"])
+        for doc_id in doomed:
+            try:
+                c.execute("delete from chunks_fts where doc_id=?", (doc_id,))
+            except sqlite3.OperationalError:
+                pass
+            c.execute("delete from chunks where doc_id=?", (doc_id,))
+            c.execute("delete from documents where id=?", (doc_id,))
+        c.commit()
+        return len(doomed)
+    except Exception:
+        c.rollback()
+        raise
+    finally:
+        c.close()
