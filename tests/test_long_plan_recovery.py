@@ -61,6 +61,54 @@ class LongPlanRecoveryAcceptanceTest(unittest.TestCase):
         for job in jobs:
             self.assertIn("finished", [e["type"] for e in J.events(job["id"])])
 
+
+    def test_interrupted_running_step_requires_operator_recovery_and_reapproval(self):
+        plan, jobs = self.make_plan("进程中断恢复")
+        J.approve(jobs[0]["id"])
+        with mock.patch.object(W.AIP, "complete", return_value=[{"output": "第一步完成", "tokens": 5, "cost": 0}]):
+            self.assertTrue(W.run_once(dry_run=False, job_id=jobs[0]["id"])["ok"])
+        self.assertEqual(J.get(jobs[0]["id"])["status"], "done")
+
+        # 模拟 Worker 已领取第二步并写入 running，随后进程直接退出。
+        J.approve(jobs[1]["id"])
+        J.start(jobs[1]["id"])
+        importlib.reload(W)
+
+        # 普通轮询不能擅自重领 running，也不能跳过恢复审批。
+        blocked = W.run_once(dry_run=False, job_id=jobs[1]["id"])
+        self.assertEqual(blocked["claimed"], 0)
+        self.assertEqual(J.get(jobs[1]["id"])["status"], "running")
+        with self.assertRaises(ValueError):
+            J.recover_interrupted_plan(plan["id"], side_effects_checked=True)
+        with self.assertRaises(ValueError):
+            J.recover_interrupted_plan(plan["id"], worker_stopped=True)
+
+        recovered = J.recover_interrupted_plan(
+            plan["id"], worker_stopped=True, side_effects_checked=True)
+        self.assertEqual(recovered["resumed"], 1)
+        self.assertEqual(recovered["job_ids"], [jobs[1]["id"]])
+        self.assertEqual(J.get(jobs[1]["id"])["status"], "pending")
+        self.assertFalse(J.get(jobs[1]["id"])["approved"])
+        self.assertEqual(J.get(jobs[0]["id"])["status"], "done",
+                         "恢复不得重置或重放已完成的第一步")
+
+        # 未重新批准不能执行；重新批准后才可继续。
+        self.assertEqual(W.run_once(dry_run=False, job_id=jobs[1]["id"])["claimed"], 0)
+        J.approve(jobs[1]["id"])
+        with mock.patch.object(W.AIP, "complete", return_value=[{"output": "第二步恢复完成", "tokens": 5, "cost": 0}]) as model:
+            self.assertTrue(W.run_once(dry_run=False, job_id=jobs[1]["id"])["ok"])
+        self.assertEqual(model.call_count, 1)
+        self.assertEqual(J.get(jobs[0]["id"])["status"], "done")
+        self.assertIn("interrupted_recovered",
+                      [e["type"] for e in J.events(jobs[1]["id"])])
+
+        J.approve(jobs[2]["id"])
+        with mock.patch.object(W.AIP, "complete", return_value=[{"output": "第三步完成", "tokens": 5, "cost": 0}]):
+            self.assertTrue(W.run_once(dry_run=False, job_id=jobs[2]["id"])["ok"])
+        self.assertEqual(J.get_plan(plan["id"])["status"], "done")
+        trace = J.trajectory(plan["id"])
+        self.assertEqual([s["status"] for s in trace["steps"]], ["done", "done", "done"])
+
     def test_second_step_failure_retries_then_requires_reapproval(self):
         plan, jobs = self.make_plan("第二步失败恢复")
         J.approve(jobs[0]["id"])
@@ -75,7 +123,7 @@ class LongPlanRecoveryAcceptanceTest(unittest.TestCase):
         self.assertEqual(J.get_plan(plan["id"])["status"], "failed")
         self.assertEqual(J.get(jobs[0]["id"])["status"], "done")
         resumed = J.resume_plan(plan["id"])
-        self.assertEqual(resumed["resumed"], 1)
+        self.assertEqual(resumed["resumed"], 2, "失败步骤及其被阻断的下游步骤都应恢复为待审批")
         step2 = J.get(jobs[1]["id"])
         self.assertEqual(step2["status"], "pending")
         self.assertFalse(step2["approved"])

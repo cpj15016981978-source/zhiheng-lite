@@ -584,6 +584,50 @@ def validate_contract(doc):
     return {"ok": not errors, "errors": errors}
 
 
+def recover_interrupted_plan(plan_id, *, worker_stopped=False, side_effects_checked=False):
+    """将崩溃遗留的 running 步骤转回 pending；绝不自动重放或批准。
+
+    调用方必须先确认旧 Worker 已停止，并逐项核对步骤可能产生的外部副作用。
+    进程可能在副作用完成、finished 事件写入前崩溃，系统无法单凭 SQLite
+    证明重放安全。恢复后必须重新人工批准，才会被 Worker 领取。
+    """
+    if worker_stopped is not True:
+        raise ValueError("恢复前必须明确确认旧 Worker 已停止")
+    if side_effects_checked is not True:
+        raise ValueError("恢复前必须核对遗留步骤的外部副作用")
+    pid = str(plan_id or "").strip()
+    if not pid:
+        raise ValueError("plan_id 不能为空")
+    recovered = []
+    with closing(_conn()) as c, c:
+        if not c.execute("SELECT 1 FROM plans WHERE id=?", (pid,)).fetchone():
+            raise KeyError(pid)
+        rows = c.execute(
+            "SELECT * FROM jobs WHERE plan_id=? AND status='running' ORDER BY step_index, created_at",
+            (pid,),
+        ).fetchall()
+        for row in rows:
+            cur = c.execute(
+                "UPDATE jobs SET status='pending', approved=0, approved_by='', error='', updated_at=? "
+                "WHERE id=? AND status='running'",
+                (_now(), row["id"]),
+            )
+            if cur.rowcount != 1:
+                continue
+            _add(c, row["id"], "interrupted_recovered", {
+                "plan_id": pid,
+                "previous_status": "running",
+                "requires_reapproval": True,
+                "worker_stopped_confirmed": True,
+                "side_effects_checked": True,
+            })
+            recovered.append(row["id"])
+        if recovered:
+            c.execute("UPDATE plans SET status='running', updated_at=? WHERE id=?", (_now(), pid))
+    return {"ok": bool(recovered), "resumed": len(recovered),
+            "job_ids": recovered, "plan": get_plan(pid)}
+
+
 def resume_plan(plan_id):
     """把失败步骤恢复为 pending，保留历史事件；不自动执行。"""
     n = 0

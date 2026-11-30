@@ -97,3 +97,4 @@ Evolution: S1
 
 - [GPT Project Lead Handover Contract](PROJECT_LEAD.md)
 - [Continuous Conversation in the Existing Zhiheng Architecture](app-window-dual-channel-design.md)
+- [S1 Long-task Recovery Contract](S1_LONG_TASK_RECOVERY.md)
