@@ -227,6 +227,39 @@ def add_event(job_id, typ, payload=None):
     return True
 
 
+def add_instruction(job_id, text, by="user"):
+    """把补充指令作为任务事件收件；不改写 prompt，也不在当前步骤中途注入。"""
+    if not enabled():
+        raise RuntimeError("PAI_JOB_RUNNER 未开启")
+    instruction = str(text or "").strip()
+    if not instruction:
+        raise ValueError("补充指令不能为空")
+    if len(instruction) > 4000:
+        raise ValueError("补充指令超过 4000 字")
+    jid = str(job_id or "").strip()
+    if not jid:
+        raise ValueError("job_id 不能为空")
+    with closing(_conn()) as c, c:
+        row = c.execute("SELECT status FROM jobs WHERE id=?", (jid,)).fetchone()
+        if not row:
+            raise KeyError(jid)
+        if row["status"] in TERMINAL:
+            raise ValueError("作业已结束，不能追加指令：%s" % row["status"])
+        _add(c, jid, "instruction_received", {
+            "instruction": instruction, "by": str(by or "user")[:80],
+            "delivery": "pending_checkpoint",
+        })
+    return {"ok": True, "job_id": jid, "status": row["status"],
+            "delivery": "pending_checkpoint"}
+
+
+def pending_instructions(job_id):
+    """只读取尚待安全检查点消费的补充指令；本函数不消费、不执行。"""
+    return [e for e in events(job_id)
+            if e.get("type") == "instruction_received"
+            and (e.get("payload") or {}).get("delivery") == "pending_checkpoint"]
+
+
 def _set(job_id, status, event, payload=None, result=None, error=None):
     with closing(_conn()) as c, c:
         row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()

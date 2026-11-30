@@ -72,6 +72,29 @@ class JobRunnerTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 J.create("x")
 
+    def test_task_scoped_instruction_is_append_only_and_pending(self):
+        job = J.create("正在分析", "原始任务提示")
+        J.start(job["id"])
+        result = J.add_instruction(job["id"], "补充：优先检查日志", by="Boss")
+        self.assertEqual(result["job_id"], job["id"])
+        self.assertEqual(result["delivery"], "pending_checkpoint")
+        self.assertEqual(J.get(job["id"])["prompt"], "原始任务提示")
+        pending = J.pending_instructions(job["id"])
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["payload"]["instruction"], "补充：优先检查日志")
+        self.assertEqual(J.get(job["id"])["status"], "running")
+
+    def test_instruction_rejects_missing_terminal_and_oversized_jobs(self):
+        with self.assertRaises(KeyError):
+            J.add_instruction("missing-job", "补充")
+        job = J.create("已结束")
+        J.finish(job["id"], "完成")
+        with self.assertRaises(ValueError):
+            J.add_instruction(job["id"], "迟来的指令")
+        active = J.create("超长指令")
+        with self.assertRaises(ValueError):
+            J.add_instruction(active["id"], "x" * 4001)
+
     def test_list_and_get(self):
         a = J.create("A")
         b = J.create("B")

@@ -176,7 +176,7 @@ GATED_PREFIXES = (
     "/api/custom_models", "/api/models/", "/api/network/", "/api/desktop/",
     "/api/browser/", "/api/mcp/", "/api/code/", "/api/persona/",
     "/api/agents/", "/api/jobs/", "/api/workspaces/", "/api/memory_candidates/",
-    "/api/privacy/", "/api/collaborator/",
+    "/api/privacy/", "/api/collaborator/", "/api/app/",
 )
 COORD_READ_ONLY = ("read_text", "list_dir", "summarize_file")
 
@@ -1083,6 +1083,16 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/jobs":
             self._send(200, {"enabled": JR.enabled(), "items": JR.list_jobs(),
                              "worker": JW.status()})
+        elif self.path.startswith("/api/app/tasks/"):
+            parts = self.path.split("/")
+            jid = parts[4] if len(parts) > 4 else ""
+            row = JR.get(jid) if jid else None
+            if not row:
+                self._send(404, {"ok": False, "error": "task not found"})
+            else:
+                self._send(200, {"ok": True, "task": row,
+                                 "events": JR.events(jid),
+                                 "pending_instructions": JR.pending_instructions(jid)})
         elif self.path == "/api/jobs/worker/status":
             self._send(200, JW.status())
         elif self.path.startswith("/api/jobs/"):
@@ -1399,6 +1409,20 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(400, {"error": "没内容"})
                     return
                 self._sse_chat(text[:4000], model=payload.get("model") or None)
+                return
+            if self.path.startswith("/api/app/tasks/") and self.path.endswith("/instructions"):
+                parts = self.path.split("/")
+                jid = parts[4] if len(parts) > 5 else ""
+                try:
+                    out = JR.add_instruction(jid, payload.get("instruction"), by="app_window")
+                    EG.audit("app_task_instruction", "low", "allow", "job", jid)
+                    self._send(202, out)
+                except KeyError:
+                    self._send(404, {"ok": False, "error": "task not found"})
+                except RuntimeError as exc:
+                    self._send(503, {"ok": False, "error": str(exc)})
+                except ValueError as exc:
+                    self._send(400, {"ok": False, "error": str(exc)})
                 return
             if self.path == "/api/collaborator/task":
                 try:
