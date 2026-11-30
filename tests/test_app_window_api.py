@@ -75,6 +75,32 @@ class AppWindowTaskApiTest(unittest.TestCase):
         self.assertEqual(status, 403, raw)
         self.assertEqual(JR.pending_instructions(job["id"]), [])
 
+    def test_app_route_and_assets_are_isolated_from_web_chat(self):
+        status, app = self.req("GET", "/app")
+        self.assertEqual(status, 200)
+        self.assertIn("独立 App 窗口", app)
+        status, script = self.req("GET", "/m1/app_window.js")
+        self.assertEqual(status, 200)
+        self.assertIn("/api/app/chat", script)
+        status, chat = self.req("GET", "/chat")
+        self.assertEqual(status, 200)
+        self.assertIn("给月白发消息", chat)
+        self.assertNotIn("独立 App 窗口", chat)
+
+    def test_app_chat_endpoint_streams_without_changing_legacy_endpoint(self):
+        handler = webapp.Handler
+        original = handler._sse_chat
+        calls = []
+        handler._sse_chat = lambda instance, text, model=None: calls.append((instance.path, text, model))
+        try:
+            status, raw = self.req(
+                "POST", "/api/app/chat", {"text": "第一条 App 消息"},
+                self.write_headers())
+            self.assertEqual(status, 200, raw)
+            self.assertEqual(calls, [("/api/app/chat", "第一条 App 消息", None)])
+        finally:
+            handler._sse_chat = original
+
     def test_unknown_task_returns_404(self):
         status, raw = self.req(
             "POST", "/api/app/tasks/not-a-real-job/instructions",
