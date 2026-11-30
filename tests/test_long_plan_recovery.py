@@ -1,8 +1,11 @@
 # -*- coding: utf-8 -*-
 """长计划断点恢复验收：独立 SQLite、模拟模型调用，不访问真实用户数据。"""
 import importlib
+import json
 import os
 import pathlib
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -61,6 +64,52 @@ class LongPlanRecoveryAcceptanceTest(unittest.TestCase):
         for job in jobs:
             self.assertIn("finished", [e["type"] for e in J.events(job["id"])])
 
+
+    def test_real_subprocess_exit_reuses_durable_action_checkpoint(self):
+        script = r"""
+import json
+from pai import job_runner as J
+plan = J.create_plan("子进程检查点恢复", ["执行一次"])
+job = J.create(
+    "执行一次", "持久化动作结果",
+    action_type="agent_step",
+    action_payload={"goal": "完成", "step": "执行"},
+    plan_id=plan["id"], step_index=0)
+J.update_plan(plan["id"], "running")
+J.approve(job["id"])
+J.start(job["id"])
+J.save_action_checkpoint(job["id"], {
+    "ok": True, "action": "agent_step", "result": "子进程已完成动作",
+    "file_proposals": [], "usage": {"tokens": 2, "cost": 0}, "cost": 0,
+})
+print(json.dumps({"plan_id": plan["id"], "job_id": job["id"]}))
+"""
+        child_env = dict(os.environ)
+        child_env["PAI_JOB_RUNNER"] = "on"
+        child_env["PAI_JOBS_DB"] = str(self.db)
+        child = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=str(J.ROOT), env=child_env,
+            capture_output=True, text=True, check=True)
+        identity = json.loads(child.stdout.strip().splitlines()[-1])
+        plan_id, job_id = identity["plan_id"], identity["job_id"]
+
+        # 子进程已经真实退出；父进程只通过同一个 SQLite 文件恢复。
+        self.assertEqual(J.get(job_id)["status"], "running")
+        recovered = J.recover_interrupted_plan(
+            plan_id, worker_stopped=True, side_effects_checked=True)
+        self.assertEqual(recovered["resumed"], 1)
+        self.assertFalse(J.get(job_id)["approved"])
+        J.approve(job_id)
+
+        with mock.patch.object(W.AIP, "complete") as model:
+            result = W.run_once(dry_run=False, job_id=job_id)
+        self.assertTrue(result["ok"])
+        self.assertEqual(model.call_count, 0,
+                         "真实子进程退出后，持久化检查点必须阻止动作再次执行")
+        self.assertEqual(J.get(job_id)["status"], "done")
+        self.assertIn("action_checkpoint_reused",
+                      [event["type"] for event in J.events(job_id)])
 
     def test_interrupted_running_step_requires_operator_recovery_and_reapproval(self):
         plan, jobs = self.make_plan("进程中断恢复")
