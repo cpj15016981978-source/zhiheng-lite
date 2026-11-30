@@ -107,7 +107,7 @@ def _execute(job):
                 for item in extra_instructions)
         prompt = (
             "你是知衡里的执行代理。按目标完成当前这一步，只输出结果，不要解释你是什么模型。\n"
-            "目标：%s\\n已完成上下文：%s\\n当前步骤：%s%s\n"
+            "目标：%s\n已完成上下文：%s\n当前步骤：%s%s\n"
             "如果需要写文件，必须只输出下面这种格式，不要输出额外正文：\n"
             "[写文件: report.md]\n文件内容\n[/写文件]\n"
             "文件名只能是英文/数字/下划线/横线，后缀限 txt/md/csv/json/html/py，不要带路径。"
