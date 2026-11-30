@@ -1,0 +1,10 @@
+# Optional local OCR extension; never installed by the core app.
+# Python wrappers:
+pytesseract==0.3.13
+Pillow>=13,<14
+ocrmypdf==17.14.2
+
+# External system components are NOT installed by pip:
+# - Tesseract OCR >= 4.1.1 and language packs (chi_sim, chi_tra, eng)
+# - OCRmyPDF: pypdfium2 is used for rasterization; Ghostscript is optional
+# - Platform package managers should install qpdf and recommended Noto fonts.
