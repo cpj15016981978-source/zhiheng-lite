@@ -103,5 +103,36 @@ class JobRunnerTest(unittest.TestCase):
         self.assertEqual(J.get(a["id"])["title"], "A")
 
 
+
+    def test_action_checkpoint_acknowledges_instructions_only_after_persisting_output(self):
+        job = J.create("带补充要求")
+        J.start(job["id"])
+        J.add_instruction(job["id"], "先核对日志")
+        batch = J.consume_instructions(job["id"])
+        self.assertEqual(len(batch), 1)
+        self.assertEqual(len(J.pending_instructions(job["id"])), 1,
+                         "读取指令不能提前标记消费，崩溃后必须仍可恢复")
+        checkpoint = J.save_action_checkpoint(
+            job["id"], {"ok": True, "output": "已完成"},
+            instruction_seqs=[batch[0]["seq"]])
+        self.assertEqual(J.action_checkpoint(job["id"])["output"], checkpoint["output"])
+        self.assertEqual(J.pending_instructions(job["id"]), [])
+        self.assertEqual([e["type"] for e in J.events(job["id"])].count("action_checkpoint"), 1)
+
+    def test_file_proposal_idempotency_prevents_duplicate_or_overwrite(self):
+        first = J.create_file_proposal(
+            "report.md", "第一版内容", plan_id="p1", step_index=0,
+            job_id="job-1", idempotency_key="job:job-1:file:report.md")
+        repeated = J.create_file_proposal(
+            "report.md", "第一版内容", plan_id="p1", step_index=0,
+            job_id="job-1", idempotency_key="job:job-1:file:report.md")
+        self.assertEqual(first["id"], repeated["id"])
+        self.assertTrue(repeated["deduplicated"])
+        with self.assertRaises(ValueError):
+            J.create_file_proposal(
+                "report.md", "不同内容", plan_id="p1", step_index=0,
+                job_id="job-1", idempotency_key="job:job-1:file:report.md")
+        self.assertEqual(len(J.list_file_proposals()), 1)
+
 if __name__ == "__main__":
     unittest.main()
