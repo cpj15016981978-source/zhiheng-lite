@@ -53,9 +53,8 @@ def ocr_pdf(input_path, output_path, language="chi_sim+chi_tra+eng", timeout=300
         raise OcrPdfError("OCR 语言不能为空")
     timeout = max(1, min(MAX_TIMEOUT, int(timeout)))
     target.parent.mkdir(parents=True, exist_ok=True)
-    command = ["ocrmypdf", "--skip-text", "--language", lang]
-    if force:
-        command.append("--force-ocr")
+    command = ["ocrmypdf", "--language", lang]
+    command.append("--force-ocr" if force else "--skip-text")
     command.extend([str(source), str(target)])
     try:
         proc = subprocess.run(command, capture_output=True, text=True,
