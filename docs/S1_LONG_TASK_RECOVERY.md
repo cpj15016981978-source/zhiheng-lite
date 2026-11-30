@@ -50,6 +50,12 @@ The checkpoint is deliberately written after the action returns. A process crash
 - Prove execution remains blocked until fresh approval.
 - Complete the remaining steps and prove the first step was not rerun and the final plan trajectory is consistent.
 - Separately prove failed-step retries, downstream dependency recovery, and final plan completion.
+- Simulate a crash after the pre-action instruction batch is sealed but before the action-result checkpoint commits; prove the instruction remains pending and is delivered after explicit recovery/reapproval.
+- Prove instructions arriving after action start are rejected for that step rather than silently queued behind an already-running action.
+- Corrupt the persisted action output without updating its SHA-256 digest and prove both the recovery API and Worker reject it without re-running the model.
+- Retry the same file proposal for the same job and filename; prove exactly one proposal row exists and a conflicting payload under the same key is rejected.
+- Simulate a verification retry after the action checkpoint exists; prove the action/model call count remains one.
+- Run the real three-message-during-analysis scenario in the desktop client; record response order, task checkpoint progression, and final result availability. Mock-only scheduler tests do not satisfy this acceptance.
 
 ## Rollback
 
