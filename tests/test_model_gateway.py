@@ -165,5 +165,76 @@ class TestModelGateway(unittest.TestCase):
         self.assertTrue(all(o["cost"] > 0 and o["priced"] for o in outs))
 
 
+class TestModelCallScheduler(unittest.TestCase):
+    def test_interactive_waiter_precedes_background_waiter(self):
+        import threading
+        import time
+        scheduler = M10.ModelCallScheduler(interactive_burst=3)
+        entered, release = threading.Event(), threading.Event()
+        order = []
+        def holder():
+            with scheduler.slot():
+                entered.set()
+                release.wait(3)
+        def waiter(priority, label):
+            with scheduler.priority(priority):
+                with scheduler.slot():
+                    order.append(label)
+        first = threading.Thread(target=holder)
+        first.start()
+        self.assertTrue(entered.wait(1))
+        bg = threading.Thread(target=waiter, args=("background", "background"))
+        bg.start()
+        deadline = time.time() + 1
+        while scheduler.waiting() < 1 and time.time() < deadline:
+            time.sleep(0.005)
+        self.assertEqual(scheduler.waiting(), 1)
+        ui = threading.Thread(target=waiter, args=("interactive", "interactive"))
+        ui.start()
+        deadline = time.time() + 1
+        while scheduler.waiting() < 2 and time.time() < deadline:
+            time.sleep(0.005)
+        self.assertEqual(scheduler.waiting(), 2)
+        release.set()
+        for thread in (first, bg, ui):
+            thread.join(2)
+        self.assertFalse(any(thread.is_alive() for thread in (first, bg, ui)))
+        self.assertEqual(order, ["interactive", "background"])
+
+    def test_background_burst_limit_prevents_starvation(self):
+        import threading
+        import time
+        scheduler = M10.ModelCallScheduler(interactive_burst=2)
+        order = []
+        entered, release = threading.Event(), threading.Event()
+        def holder():
+            with scheduler.slot():
+                entered.set()
+                release.wait(3)
+        def waiter(priority, label):
+            with scheduler.priority(priority):
+                with scheduler.slot():
+                    order.append(label)
+        h = threading.Thread(target=holder)
+        h.start()
+        self.assertTrue(entered.wait(1))
+        threads = [
+            threading.Thread(target=waiter, args=("interactive", "i1")),
+            threading.Thread(target=waiter, args=("interactive", "i2")),
+            threading.Thread(target=waiter, args=("interactive", "i3")),
+            threading.Thread(target=waiter, args=("background", "bg")),
+        ]
+        for index, thread in enumerate(threads, 1):
+            thread.start()
+            deadline = time.time() + 1
+            while scheduler.waiting() < index and time.time() < deadline:
+                time.sleep(0.005)
+        release.set()
+        h.join(2)
+        for thread in threads:
+            thread.join(2)
+        self.assertEqual(order, ["i1", "i2", "bg", "i3"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -118,11 +118,17 @@ def _parse_route(text: str) -> str:
     return m.group(1) if m else ""
 
 
+
+def _scheduled_ollama(prompt, model, opts, on_delta=None):
+    with MG.model_slot():
+        return MG._ollama_complete(prompt, model, opts, on_delta=on_delta)
+
+
 def route(text: str, call=None) -> dict:
     """判任务该走哪一级。call 可注入便于单测；返回 {level, model, reason, ok}。"""
     if not enabled():
         return {"level": "off", "model": "", "reason": "未开启分级路由", "ok": False}
-    fn = call or (lambda p, m, o: MG._ollama_complete(p, m, o))
+    fn = call or _scheduled_ollama
     try:
         OFF.assert_allowed("local_model", RuntimeError, "本地路由模型")
         out, _tin, _tout = fn(ROUTE_PROMPT % str(text or "")[:2000], ROUTER_MODEL(),
@@ -145,7 +151,7 @@ def complete(prompt: str, on_delta=None, user_text=None, call=None) -> dict:
     """返回与 model_gateway.complete 同形的单条结果，附带 route/degraded 追踪。"""
     text = user_text if user_text is not None else prompt
     decision = route(text, call=call)
-    fn = call or (lambda p, m, o: MG._ollama_complete(p, m, o, on_delta=on_delta))
+    fn = call or (lambda p, m, o: _scheduled_ollama(p, m, o, on_delta=on_delta))
     chosen = decision["model"]
     trace = [decision["reason"]]
     prompt_mode = "small_compact" if chosen == SMALL_MODEL() else "full"
