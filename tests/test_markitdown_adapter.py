@@ -81,18 +81,27 @@ class MarkItDownSampleTest(unittest.TestCase):
                    for i in range(MDA.MAX_EPUB_ENTRIES + 1)]
         self.assert_epub_rejected(make_zip(entries), "条目数量")
 
+    def assert_zip_rejected(self, data, message):
+        with self.assertRaisesRegex(MDA.MarkItDownError, message):
+            MDA._validate_epub_zip(data)
+
     def test_rejects_excessive_total_uncompressed_size_before_conversion(self):
         rng = random.Random(7319)
         block = rng.randbytes(1024 * 1024)
         payload = block * 10
         data = make_zip([("part-%d.bin" % i, payload, zipfile.ZIP_DEFLATED)
                          for i in range(6)])
-        self.assert_epub_rejected(data, "总解压大小")
+        # Exercise the ZIP expansion limit directly: the public adapter's
+        # 10 MiB input cap intentionally rejects oversized source files first.
+        self.assertLessEqual(len(data), MDA.MAX_BYTES)
+        self.assert_zip_rejected(data, "总解压大小")
 
     def test_rejects_oversized_single_member_before_conversion(self):
         payload = b"x" * (MDA.MAX_EPUB_MEMBER + 1)
         data = make_zip([("large.bin", payload, zipfile.ZIP_STORED)])
-        self.assert_epub_rejected(data, "单个条目")
+        # A single member larger than 20 MiB cannot pass the 10 MiB
+        # whole-file cap; test the ZIP preflight boundary independently.
+        self.assert_zip_rejected(data, "单个条目")
 
     def test_rejects_extreme_compression_ratio_before_conversion(self):
         payload = b"0" * (MDA.EPUB_RATIO_MIN_SIZE + 100_000)
