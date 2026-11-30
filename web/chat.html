@@ -1340,9 +1340,10 @@
   }
   function setStreaming(on) {
     streaming = on;
-    sendBtn.disabled = on;
+    // 连续对话：生成中仍允许输入/发送；停止按钮只停当前主分析流。
+    sendBtn.disabled = false;
     stopBtn.style.display = on ? 'inline-block' : 'none';
-    inputEl.disabled = on;
+    inputEl.disabled = false;
   }
 
   function renderFiles() {
@@ -1463,6 +1464,39 @@
     setStreaming(false); save(); renderMessages();
   }
 
+  async function sendConcurrent(raw) {
+    if (!active()) newSession();
+    const s = active();
+    const text = String(raw || '').trim();
+    if (!text) return;
+    inputEl.value = ''; autoGrow(); clearQuote();
+    appendMessage('user', text);
+    const ai = { role: 'ai', content: '', reasoning: '' };
+    s.messages.push(ai);
+    renderMessages();
+    const row = messagesEl.querySelector('.msg.ai:last-of-type');
+    const node = row && row.querySelector('.content');
+    if (node) node.classList.add('typing');
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 120000);
+    try {
+      const r = await fetch('/api/chat', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, remember: false }), signal: ctl.signal
+      });
+      const d = await r.json();
+      ai.content = d.response || d.error || '（没有返回）';
+      ai.trace = d.trace || null;
+      if (d.needs_approval) ai.content = '需要审批：' + ai.content;
+    } catch (e) {
+      ai.content = '并行对话失败：' + e.message;
+    } finally {
+      clearTimeout(timer);
+      save(); renderMessages(); syncMessage(s, ai);
+      try { inputEl.focus(); } catch (e) {}
+    }
+  }
+
   async function send(textOverride) {
     const raw = String(textOverride ?? inputEl.value).trim();
     if (!raw && !attachments.length) return;
@@ -1472,8 +1506,16 @@
     const officeTask = officeTaskFromText(raw);
     if (attachments.length && officeTask) { await officeInChat(officeTask, raw); return; }
     if (streaming) {
-      // 上一次流式连接已经断了但状态没复位：允许发送时自愈，否则回车永远被吞。
-      if (stream) return;
+      // 主分析/主回答仍在跑：新消息走独立 /api/chat，不打断分析，也不排队等它。
+      if (stream) {
+        if (attachments.length || localSearchOn || webOn) {
+          toast('分析进行中暂不支持附件/搜索；请先发纯文本，或等分析完成');
+          return;
+        }
+        await sendConcurrent(raw);
+        return;
+      }
+      // 上一次流式连接已经断了但状态没复位：允许发送时自愈。
       setStreaming(false);
     }
     let searchText = '';

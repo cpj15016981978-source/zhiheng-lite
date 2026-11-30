@@ -138,7 +138,16 @@ from pai import ws_backfill as WB
 
 DB = PATHS.DATA_DIR / "memory.db"
 BUSY_FILE = Path(__file__).resolve().parent / "data" / "generation.active"
-_GEN_LOCK = threading.Lock()
+# 允许分析（SSE）与连续对话同时占不同槽位；上限防止本机 backend 被压垮。
+# 默认 3：1 个长分析 + 2 个连续对话；可用 PAI_CHAT_CONCURRENCY 覆盖。
+def _chat_concurrency():
+    try:
+        return max(1, min(8, int(os.environ.get("PAI_CHAT_CONCURRENCY", "3"))))
+    except (TypeError, ValueError):
+        return 3
+
+
+_GEN_LOCK = threading.BoundedSemaphore(_chat_concurrency())
 LOOPBACK = "127.0.0.1"
 DEFAULT_PORT = 8753
 
@@ -2179,8 +2188,9 @@ class Handler(BaseHTTPRequestHandler):
                     _jarvis_rule(), _emotion_rule(text),
                     _memory_rule(text), _persona_rule(),
                     _relationship_rule(), _skill_rule(text)] if x)
-                out = orch.handle(text, channel="web", extra_rule=extra or None,
-                                  ephemeral=ephemeral, model=model)
+                with _GEN_LOCK:
+                    out = orch.handle(text, channel="web", extra_rule=extra or None,
+                                      ephemeral=ephemeral, model=model)
                 saved = UNI.save_code_blocks(out.get("response") or "")
                 if saved:
                     out.setdefault("trace", {})["code_saved"] = saved
@@ -2736,8 +2746,9 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
     而处理请求的正是后台线程。所以 mem/orch 的装配放进线程内部，主线程只等
     ready 标志、绝不碰数据库。连接也同一个线程自己关（见 run 的 finally）。
 
-    用 ThreadingHTTPServer：health 可以在长模型生成时并发回；真正的生成仍由
-    _GEN_LOCK 串行，避免两个模型请求同时压同一个 backend。
+    用 ThreadingHTTPServer：health 可以在长模型生成时并发回；生成由
+    _GEN_LOCK（有上限的 semaphore）保护，默认允许 1 个长分析 + 2 个连续对话，
+    避免无限并发压垮本机 backend。
     """
     httpd = ThreadingHTTPServer((LOOPBACK, port), Handler)
     httpd.daemon_threads = True
