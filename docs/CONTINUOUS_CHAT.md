@@ -36,7 +36,7 @@ web/chat.html
 ## 验收
 
 ```text
-1. 长分析进行中连续发 3 条 → 3 条都回答：通过（tests/test_webapp_concurrency.py）
+1. 长分析进行中连续发 3 条 → 3 条都回答：通过（tests/test_zz_webapp_concurrency.py）
 2. 分析不中断：SSE 继续完成：通过
 3. 不新增付费调用：通过（同一模型/后端）
 4. 审批/隐私边界不变：通过（/api/chat 原路径）
@@ -45,7 +45,7 @@ web/chat.html
 ## 测试证据
 
 ```text
-tests/test_webapp_concurrency.py：1 test OK
+tests/test_zz_webapp_concurrency.py：1 test OK
 全量：1488 tests OK（125 skipped）
 UI selfcheck：6/6
 ```

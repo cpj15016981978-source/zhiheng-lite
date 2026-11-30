@@ -38,10 +38,10 @@ class ConcurrentChatTest(unittest.TestCase):
 
     def tearDown(self):
         SlowOrch.release.set()
-        self.httpd.shutdown()
-        self.httpd.server_close()
-        self.thread.join(timeout=5)
-        webapp.Orchestrator = self.old
+        try:
+            webapp.stop(self.httpd, self.thread)
+        finally:
+            webapp.Orchestrator = self.old
 
     def _post(self, path, body):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
