@@ -56,6 +56,7 @@ def ocr_pdf(input_path, output_path, language="chi_sim+chi_tra+eng", timeout=300
     command = ["ocrmypdf", "--language", lang]
     command.append("--force-ocr" if force_ocr else "--skip-text")
     command.extend([str(source), str(target)])
+    succeeded = False
     try:
         proc = subprocess.run(command, capture_output=True, text=True,
                               timeout=timeout, check=False)
@@ -67,6 +68,7 @@ def ocr_pdf(input_path, output_path, language="chi_sim+chi_tra+eng", timeout=300
             raise OcrPdfError("OCRmyPDF 未生成有效输出")
         _audit("allow", source.name,
                "bytes=%d output_bytes=%d lang=%s" % (size, target.stat().st_size, lang))
+        succeeded = True
         return str(target)
     except subprocess.TimeoutExpired:
         _audit("deny", source.name, "timeout")
@@ -76,3 +78,9 @@ def ocr_pdf(input_path, output_path, language="chi_sim+chi_tra+eng", timeout=300
     except OSError as exc:
         _audit("deny", source.name, type(exc).__name__)
         raise OcrPdfError("OCRmyPDF 运行失败：%s" % type(exc).__name__) from None
+    finally:
+        if not succeeded:
+            try:
+                target.unlink(missing_ok=True)
+            except OSError:
+                pass
