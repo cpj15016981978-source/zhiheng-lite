@@ -27,6 +27,21 @@ class OcrPdfAdapterTest(unittest.TestCase):
                 with self.assertRaisesRegex(OA.OcrPdfError, "未安装 OCRmyPDF"):
                     OA.ocr_pdf(pdf, pathlib.Path(tmp) / "out.pdf")
 
+    def test_success_records_metadata_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = pathlib.Path(tmp) / "source.pdf"
+            out = pathlib.Path(tmp) / "out.pdf"
+            pdf.write_bytes(b"%PDF-1.4 private source")
+            def fake_run(command, **kwargs):
+                out.write_bytes(b"%PDF-1.4 searchable")
+                return mock.Mock(returncode=0)
+            with mock.patch.object(OA.shutil, "which", return_value="/usr/bin/ocrmypdf"), \
+                 mock.patch.object(OA.subprocess, "run", side_effect=fake_run), \
+                 mock.patch("pai.exec_guard.audit") as audit:
+                OA.ocr_pdf(pdf, out)
+            self.assertTrue(audit.called)
+            self.assertNotIn("private source", repr(audit.call_args))
+
     def test_success_records_local_output(self):
         with tempfile.TemporaryDirectory() as tmp:
             pdf = pathlib.Path(tmp) / "source.pdf"
