@@ -19,6 +19,17 @@ A persisted `running` job is never automatically reclaimed after process restart
 6. A human must approve each recovered job again. The ordinary Worker then enforces dependency ordering and the existing attempt limit.
 7. Verify final plan state, ordered step statuses, result payloads, and event history through `trajectory(plan_id)`.
 
+## Durable execution checkpoints
+
+- Supplementary instructions are read at the pre-action checkpoint but are not marked consumed yet. The instruction-consumed event is committed in the same SQLite transaction as the action-result checkpoint. A crash before that transaction leaves the instruction pending.
+- After an action returns a valid result, the Worker stores the complete JSON output and its SHA-256 digest in an append-only `action_checkpoint` event. The checkpoint is bounded to 128 KB and is integrity-checked before reuse.
+- If a later verification or finalization step fails, a retry reuses the saved action output instead of calling the model/action again. This prevents replay of an action whose result is already durably recorded.
+- File proposals carry a stable job-and-filename idempotency key. Repeating the same proposal returns the existing record; reusing the key for different content is rejected rather than overwriting.
+- Every successful action must return an object with explicit `ok=true`. The Worker records baseline result-envelope and serialization checks even when no business-specific `verify` rule is supplied. Optional business checks are added to the same verification record.
+- Final result JSON is checked with strict serialization and a 32 KB limit. Oversized results fail visibly; they are never truncated and marked done.
+
+The checkpoint is deliberately written after the action returns. A process crash after an external side effect but before the checkpoint commit remains an ambiguous at-least-once boundary; the operator must reconcile the external system before authorizing replay. No generic exactly-once guarantee is claimed.
+
 ## Safety properties
 
 - No startup hook or normal polling loop automatically resets `running` jobs.
