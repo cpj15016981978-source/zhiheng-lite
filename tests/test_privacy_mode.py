@@ -44,7 +44,7 @@ class MemoryPrivacyTest(unittest.TestCase):
         old = paths.DATA_DIR
         paths.DATA_DIR = pathlib.Path(tempfile.mkdtemp())
         try:
-            (paths.DATA_DIR / "memory.db").write_bytes(b"SQLite format 3\\x00fake")
+            (paths.DATA_DIR / "memory.db").write_bytes(b"SQLite format 3\x00fake")
             out = MP.export_encrypted()
             self.assertTrue(out["ok"])
             p = pathlib.Path(out["path"])
