@@ -36,6 +36,15 @@ class FileExtractTest(unittest.TestCase):
         with self.assertRaisesRegex(FE.ExtractError, "10MB"):
             FE.extract("large.txt", b"x" * (FE.MAX_BYTES + 1))
 
+    def test_read_and_parse_audit_metadata_contains_no_body(self):
+        from unittest import mock
+        with mock.patch("pai.exec_guard.audit") as audit:
+            FE.extract("private.txt", "正文秘密".encode("utf-8"))
+        actions = [call.args[0] for call in audit.call_args_list]
+        self.assertIn("file_read", actions)
+        self.assertIn("parse", actions)
+        self.assertNotIn("正文秘密", repr(audit.call_args_list))
+
     def test_output_is_bounded(self):
         out = FE.extract("long.txt", ("甲" * (FE.MAX_CHARS + 100)).encode("utf-8"))
         self.assertEqual(len(out), FE.MAX_CHARS)
