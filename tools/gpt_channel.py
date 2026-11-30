@@ -25,7 +25,8 @@ ROLES = ("GPT", "DSH", "MUSE", "USER")
 ROLE_PREFIXES = {
     "[GPT]": "GPT", "[GPT → DSH]": "GPT", "[GPT -> DSH]": "GPT",
     "[DSH]": "DSH", "[DSH → GPT]": "DSH", "[DSH -> GPT]": "DSH",
-    "[MUSE]": "MUSE", "[USER]": "USER",
+    "[MUSE]": "MUSE", "[MUSE → GPT]": "MUSE", "[MUSE -> GPT]": "MUSE",
+    "[GPT → MUSE]": "GPT", "[GPT -> MUSE]": "GPT", "[USER]": "USER",
 }
 STATE_DIR = pathlib.Path(os.environ.get("GPT_CHANNEL_DIR") or "data/gpt_channel")
 

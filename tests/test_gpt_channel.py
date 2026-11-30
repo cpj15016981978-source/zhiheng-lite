@@ -23,6 +23,8 @@ class GptChannelTest(unittest.TestCase):
         self.assertEqual(("DSH", "ok"), C.parse_message("\n[DSH]:\nok"))
         self.assertEqual(("GPT", "[TASK: S1]"), C.parse_message("[GPT → DSH] [TASK: S1]"))
         self.assertEqual(("DSH", "[STATUS: READY_FOR_REVIEW]"), C.parse_message("[DSH → GPT] [STATUS: READY_FOR_REVIEW]"))
+        self.assertEqual(("MUSE", "[HANDSHAKE]"), C.parse_message("[MUSE → GPT] [HANDSHAKE]"))
+        self.assertEqual(("GPT", "[TASK: MUSE-POLL-01]"), C.parse_message("[GPT → MUSE] [TASK: MUSE-POLL-01]"))
         self.assertEqual((None, "hello"), C.parse_message("hello"))
 
     def test_pull_is_idempotent(self):
