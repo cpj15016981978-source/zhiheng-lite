@@ -38,6 +38,8 @@ _TEXT_HOSTS = (
     ("world_event", ("summary",), "delete_row"),
     ("world_belief", ("value",), "delete_row"),
     ("agent_experiences", ("goal", "lesson"), "delete_row"),
+    # 独立 SQLite 文档库：由 pai.doc_index.purge_text() 执行跨库清除。
+    ("doc_index", ("text",), "external_delete"),
 )
 # 显式豁免：结构性列，不含用户叙述。守卫测试要求每一列都有归属。
 _EXEMPT_TEXT = {
@@ -123,6 +125,7 @@ CAPABILITY = {
     "switch_env": "NONE",
     "default_on": True,
     "stores_user_text": True,
+    "text_hosts_ref": "pai/memory.py:_TEXT_HOSTS",
     "network": False,
     "degrade": "库打不开/表缺 = 直接抛错，不静默兜底：地基不能假装还在记住",
     "text_hosts_ref": "pai/memory.py:_TEXT_HOSTS",
@@ -568,10 +571,15 @@ class Memory:
                   "blanked_histories": 0, "blanked_reasons": 0,
                   "world_entity": 0, "world_relation": 0,
                   "world_event": 0, "world_belief": 0,
-                  "memory_item": 0, "memory_notebook": 0, "agent_experiences": 0}
+                  "memory_item": 0, "memory_notebook": 0, "agent_experiences": 0,
+                  "doc_index": 0}
 
         # ---------- A：活内容，删行 ----------
         for table, cols, action in _TEXT_HOSTS:
+            if action == "external_delete":
+                from . import doc_index
+                counts[table] += doc_index.purge_text(pattern)
+                continue
             if action != "delete_row":
                 continue
             rows = self.conn.execute(
