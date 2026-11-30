@@ -45,17 +45,18 @@ class MarkItDownSampleTest(unittest.TestCase):
         self.assertIn("待确认", text)
 
     def test_structured_html_preserves_heading_table_and_link(self):
-        html = b"""<!doctype html><html><body>
-<h1>æœˆåº¦äº¤ä»˜æŠ¥å‘Š</h1>
+        html = """<!doctype html><html><body>
+<h1>月度交付报告</h1>
 <p>订单 <strong>A-108</strong> 延迟</p>
 <table><tr><th>项目</th><th>状态</th></tr>
 <tr><td>交付</td><td>待确认</td></tr></table>
 <a href="https://example.invalid/spec">规格说明</a>
-</body></html>"""
+</body></html>""".encode("utf-8")
         # Test the standard-library fallback even when MarkItDown is installed.
         from unittest import mock
         with mock.patch.dict("sys.modules", {"markitdown": None}):
             text = MDA.extract("report.html", html)
+        self.assertIn("月度交付报告", text)
         self.assertIn("订单", text)
         self.assertIn("A-108", text)
         self.assertIn("待确认", text)
