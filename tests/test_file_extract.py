@@ -32,6 +32,14 @@ class FileExtractTest(unittest.TestCase):
         with self.assertRaises(FE.ExtractError):
             FE.extract("a.exe", b"\x00")
 
+    def test_size_limit(self):
+        with self.assertRaisesRegex(FE.ExtractError, "10MB"):
+            FE.extract("large.txt", b"x" * (FE.MAX_BYTES + 1))
+
+    def test_output_is_bounded(self):
+        out = FE.extract("long.txt", ("甲" * (FE.MAX_CHARS + 100)).encode("utf-8"))
+        self.assertEqual(len(out), FE.MAX_CHARS)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
