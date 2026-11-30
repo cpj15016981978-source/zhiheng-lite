@@ -332,7 +332,6 @@ def _misc(text, mem=None):
         for f in files:
             try:
                 data = f.read_bytes()
-                EG.audit("file_read", "low", "allow", f.name, "bytes=%d" % len(data))
                 out = DI.index(PF.current(), f.name, FE.extract(f.name, data))
                 if out.get("skipped"): skipped += 1
                 else: ok += 1
