@@ -44,6 +44,9 @@ syntax.
   the source of truth. Legacy databases are backfilled idempotently.
 - Document deletion checks the owning profile before deleting document, chunk,
   and FTS rows.
+- The existing memory `:purge` flow also scans document names and extracted
+  chunks in the separate document database, deleting matching documents and
+  their FTS rows; the capability registry points to the shared text-host list.
 - OCR accepts only a fixed image suffix allowlist, at most 10 MB, at most
   10,000 pixels on either side and 40 million pixels total; it has a 60-second
   timeout and a 16,000-character output cap.
@@ -70,6 +73,7 @@ syntax.
 - FTS5 and fallback searches never cross profile boundaries.
 - Indexing rejects oversized text deterministically.
 - Deleting a document from one profile cannot delete another profile's data.
+- The global memory purge also removes matching content from the document index.
 - OCR never invokes a network service and rejects oversized/unsupported input.
 - Focused tests and CI pass before a PR is considered mergeable.
 
