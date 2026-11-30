@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import importlib
 """job_worker：dry-run 只领 pending、只写计划，不碰外部。"""
 import os
 import pathlib
@@ -139,6 +140,8 @@ class JobWorkerTest(unittest.TestCase):
             self.assertFalse(first["ok"])
             self.assertEqual(J.get(job["id"])["status"], "pending")
             self.assertIsNotNone(J.action_checkpoint(job["id"]))
+            # 模拟 Worker 进程重启：重新导入模块后只能从持久化检查点恢复。
+            importlib.reload(W)
             second = W.run_once(dry_run=False, job_id=job["id"])
         self.assertTrue(second["ok"])
         self.assertEqual(model.call_count, 1, "已有动作检查点时只能继续验证和收尾")
