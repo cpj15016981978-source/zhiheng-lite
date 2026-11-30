@@ -29,7 +29,7 @@ def _audit(decision, source, detail=""):
 
 
 def ocr_pdf(input_path, output_path, language="chi_sim+chi_tra+eng", timeout=300,
-            force=False):
+            force_ocr=False):
     """Create a searchable PDF locally; returns output path.
 
     Existing text is preserved by --skip-text. Output must differ from input.
@@ -43,8 +43,8 @@ def ocr_pdf(input_path, output_path, language="chi_sim+chi_tra+eng", timeout=300
     size = source.stat().st_size
     if size <= 0 or size > MAX_PDF_BYTES:
         raise OcrPdfError("PDF 为空或超过 100MB")
-    if target.exists() and not force:
-        raise OcrPdfError("输出文件已存在；如确认覆盖请设置 force=True")
+    if target.exists():
+        raise OcrPdfError("输出文件已存在；请指定新的输出路径")
     if not shutil.which("ocrmypdf"):
         _audit("deny", source.name, "ocrmypdf executable missing")
         raise OcrPdfError("未安装 OCRmyPDF 命令行程序；请按 requirements-ocr.txt 安装")
@@ -54,7 +54,7 @@ def ocr_pdf(input_path, output_path, language="chi_sim+chi_tra+eng", timeout=300
     timeout = max(1, min(MAX_TIMEOUT, int(timeout)))
     target.parent.mkdir(parents=True, exist_ok=True)
     command = ["ocrmypdf", "--language", lang]
-    command.append("--force-ocr" if force else "--skip-text")
+    command.append("--force-ocr" if force_ocr else "--skip-text")
     command.extend([str(source), str(target)])
     try:
         proc = subprocess.run(command, capture_output=True, text=True,
