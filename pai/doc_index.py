@@ -91,7 +91,7 @@ def _conn():
 
 def _tokens(text):
     s = str(text or "").lower()
-    words = re.findall(r"[a-z0-9_]+|[\\u4e00-\\u9fff]{2,}", s)
+    words = re.findall(r"[a-z0-9_]+|[\u4e00-\u9fff]{2,}", s)
     out = []
     for word in words:
         if word.isascii():
