@@ -253,7 +253,8 @@ def run_due_reminders():
             from pai.memory import Memory
             from pai.profile import db_path
             from pai.orchestrator import Orchestrator
-            out = Orchestrator(Memory(str(db_path()))).handle(prompt, channel="reminder")
+            with M10.model_priority("background"):
+                out = Orchestrator(Memory(str(db_path()))).handle(prompt, channel="reminder")
             text = out.get("response") or ""
             U.mark_done(rid)
             print("[提醒 %s] %s" % (name, text[:120]))
