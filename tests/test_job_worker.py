@@ -96,6 +96,25 @@ class JobWorkerTest(unittest.TestCase):
         self.assertFalse(out["ok"])
         self.assertIn("agent", out["error"])
 
+    def test_agent_step_consumes_supplementary_instructions_at_checkpoint(self):
+        job = J.create("执行步骤", "原始任务", action_type="agent_step",
+                       action_payload={"goal": "完成任务", "step": "第一步"})
+        J.start(job["id"])
+        J.add_instruction(job["id"], "优先核对日志", by="Boss")
+        prompts = []
+        def fake_complete(prompt):
+            prompts.append(prompt)
+            return [{"output": "步骤结果", "tokens": 12, "cost": 0}]
+        J.approve(job["id"])
+        with mock.patch.object(W.AIP, "complete", side_effect=fake_complete):
+            out = W.run_once(dry_run=False, job_id=job["id"])
+        self.assertTrue(out["ok"])
+        self.assertIn("优先核对日志", prompts[0])
+        self.assertEqual(J.pending_instructions(job["id"]), [])
+        consumed = [e for e in J.events(job["id"]) if e["type"] == "instruction_consumed"]
+        self.assertEqual(len(consumed), 1)
+        self.assertEqual(consumed[0]["payload"]["count"], 1)
+
     def test_unknown_action_rejected_at_create(self):
         with self.assertRaises(ValueError):
             J.create("坏动作", action_type="shell")

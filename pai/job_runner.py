@@ -255,9 +255,53 @@ def add_instruction(job_id, text, by="user"):
 
 def pending_instructions(job_id):
     """只读取尚待安全检查点消费的补充指令；本函数不消费、不执行。"""
-    return [e for e in events(job_id)
+    all_events = events(job_id)
+    consumed = set()
+    for event in all_events:
+        if event.get("type") == "instruction_consumed":
+            consumed.update((event.get("payload") or {}).get("event_seqs") or [])
+    return [e for e in all_events
             if e.get("type") == "instruction_received"
+            and e.get("seq") not in consumed
             and (e.get("payload") or {}).get("delivery") == "pending_checkpoint"]
+
+
+def consume_instructions(job_id):
+    """在 Worker 安全检查点原子领取补充指令，并留下可审计消费事件。"""
+    jid = str(job_id or "").strip()
+    if not jid:
+        raise ValueError("job_id 不能为空")
+    with closing(_conn()) as c, c:
+        row = c.execute("SELECT status FROM jobs WHERE id=?", (jid,)).fetchone()
+        if not row:
+            raise KeyError(jid)
+        if row["status"] != "running":
+            raise ValueError("只能在运行中作业的安全检查点消费指令")
+        rows = c.execute("SELECT * FROM job_events WHERE job_id=? AND type='instruction_received' ORDER BY seq",
+                         (jid,)).fetchall()
+        consumed = set()
+        for event in c.execute("SELECT payload FROM job_events WHERE job_id=? AND type='instruction_consumed'",
+                               (jid,)).fetchall():
+            try:
+                consumed.update(json.loads(event["payload"] or "{}").get("event_seqs") or [])
+            except Exception:
+                continue
+        pending = []
+        for event in rows:
+            if event["seq"] in consumed:
+                continue
+            try:
+                payload = json.loads(event["payload"] or "{}")
+            except Exception:
+                payload = {}
+            if payload.get("delivery") == "pending_checkpoint":
+                pending.append({"seq": event["seq"], "instruction": payload.get("instruction", ""),
+                                "by": payload.get("by", "")})
+        if pending:
+            _add(c, jid, "instruction_consumed", {
+                "event_seqs": [e["seq"] for e in pending],
+                "count": len(pending), "checkpoint": "before_action"})
+    return pending
 
 
 def _set(job_id, status, event, payload=None, result=None, error=None):
