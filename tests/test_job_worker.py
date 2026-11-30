@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-import importlib
 """job_worker：dry-run 只领 pending、只写计划，不碰外部。"""
+import importlib
 import os
 import pathlib
 import tempfile
