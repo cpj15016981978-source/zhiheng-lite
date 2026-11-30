@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Web 对话附件提取：文本 / PDF / Word / Excel。
+"""Web 对话附件提取：文本 / PDF / Word / Excel / PowerPoint / EPUB / HTML。
 
-只做本地解析，不出网；不接收图片（图片 OCR 仍走桌面端）。
+本地解析，不调用云端服务；MarkItDown 是独立可选扩展。
 """
 from __future__ import annotations
 
@@ -81,11 +81,14 @@ def extract(name, data):
     ext = pathlib.Path(str(name or "")).suffix.lower()
     try:
         if ext in (".txt", ".md", ".py", ".json", ".csv", ".log", ".yaml", ".yml",
-                   ".html", ".js", ".ts", ".sql"):
+                   ".js", ".ts", ".sql"):
             try:
                 text = data.decode("utf-8")
             except UnicodeDecodeError:
                 text = data.decode("gbk", errors="replace")
+        elif ext in (".html", ".htm", ".epub"):
+            from pai import markitdown_adapter as MDA
+            text = MDA.extract(name, data)
         elif ext == ".pdf":
             text = _text_from_pdf(data)
         elif ext == ".docx":
@@ -101,6 +104,9 @@ def extract(name, data):
     except ImportError as e:
         raise ExtractError("解析失败：缺少可选依赖 %s" % (getattr(e, "name", None) or "（未知）"))
     except Exception as e:
+        from pai.markitdown_adapter import MarkItDownError
+        if isinstance(e, MarkItDownError):
+            raise ExtractError(str(e)) from None
         raise ExtractError("解析失败：%s" % type(e).__name__)
     text = (text or "").strip()
     if not text:
@@ -113,9 +119,7 @@ def extract(name, data):
     return text[:MAX_CHARS]
 
 
-
-
-INGEST_EXTS = (".txt", ".md", ".csv", ".json", ".html", ".pdf",
+INGEST_EXTS = (".txt", ".md", ".csv", ".json", ".html", ".htm", ".epub", ".pdf",
                ".docx", ".xlsx", ".xlsm", ".pptx")
 
 
@@ -154,7 +158,13 @@ def ingest_inbox(filename, root=None):
     p = d / name
     if not p.is_file():
         raise ExtractError("收件箱里没有这个文件")
-    text = extract(name, p.read_bytes())
+    data = p.read_bytes()
+    try:
+        from pai import exec_guard as EG
+        EG.audit("file_read", "low", "allow", name, "bytes=%d" % len(data))
+    except Exception:
+        pass
+    text = extract(name, data)
     content = "# 导入：%s\n\n%s\n" % (name, text[:MAX_CHARS])
     stem = pathlib.Path(name).stem
     out_name = (stem or "import") + ".md"
