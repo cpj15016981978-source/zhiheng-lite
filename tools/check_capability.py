@@ -74,10 +74,15 @@ PENDING = {
     "orchestrator.py": "M1 总装线：它自己的开关就是「有没有 M1」，登记形状要另定（ADR-046 里"
                        "留了一条待定）。★它是 X8/X9 两条补丁的落点（串行锁 ADR-045，X7 已在"
                        "2026-10-22 落地）；它体内新增 4 个 PAI_PROACTIVE_*，登记时须一起写进去",
-    "markitdown_adapter.py": "内部文档转换适配器：仅由文件解析入口按 EPUB/HTML 扩展名调用；不是独立用户能力，不单独暴露开关。后续若拆成可配置能力，再补独立 CAPABILITY 与开关",
-    "ocrmypdf_adapter.py": "内部 OCR 扩展适配器：仅由显式本地 API 调用，且不自动接入核心解析流程；不是独立用户能力，不单独暴露开关。后续若接入用户工作流，再补独立 CAPABILITY 与开关",
 }
 
+
+# 内部适配器：实现细节，不是用户能力，也不占用“待登记能力”欠账名额。
+# 必须明确列名并说明调用边界；若未来成为独立用户能力，应从这里移出并登记 CAPABILITY。
+INTERNAL_ADAPTERS = {
+    "markitdown_adapter.py": "内部文档转换实现；仅由 file_extract 按 EPUB/HTML 扩展名调用，不独立暴露用户入口或开关",
+    "ocrmypdf_adapter.py": "显式本地 OCR 扩展实现；不自动接入核心解析流程，不独立暴露用户入口或开关",
+}
 
 _ADR_HEAD_RE = re.compile(r"(?m)^\s*(ADR-\d{3})\s*(?=[\[:：（(])")
 
@@ -273,10 +278,18 @@ def scan(pai_dir=None, pending=None, adrs="auto"):
                 violations.append("%s: 欠账名单里必须有理由，不能空挂" % fname)
             seen.add(fname)
             continue
-        violations.append("%s: 既没登记 CAPABILITY，也不在欠账名单里" % fname)
+        if fname in INTERNAL_ADAPTERS:
+            if not str(INTERNAL_ADAPTERS[fname]).strip():
+                violations.append("%s: 内部适配器名单里必须写明边界" % fname)
+            seen.add(fname)
+            continue
+        violations.append("%s: 既没登记 CAPABILITY，也不在欠账名单或内部适配器名单里" % fname)
     for fname in pending:
         if fname not in seen:
             violations.append("欠账名单过期：%s 已不在目录里，条目要删掉" % fname)
+    for fname in INTERNAL_ADAPTERS:
+        if fname not in seen:
+            violations.append("内部适配器名单过期：%s 已不在目录里，条目要删掉" % fname)
     return registered, {f: pending[f] for f in files
                         if f in pending and f not in registered}, violations
 
