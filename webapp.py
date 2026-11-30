@@ -253,7 +253,7 @@ def _startup_step(name, fn, critical=False):
 AGENTD_TOKEN = os.environ.get("PAI_AGENTD_TOKEN_QODER", "")
 M1_DIR = Path(__file__).resolve().parent / "web"
 PAGES = {
-    "/chat": "chat.html", "/approvals": "approvals.html",
+    "/app": "app_window.html", "/chat": "chat.html", "/approvals": "approvals.html",
     "/templates": "templates.html", "/graph": "graph.html",
     "/mcp": "mcp.html", "/plans": "plans.html", "/files": "files.html",
     "/coordinator": "coordinator.html",
@@ -1402,6 +1402,16 @@ class Handler(BaseHTTPRequestHandler):
                                  "usage": {"prompt_tokens": max(1, int((out[0] or {}).get("prompt_tokens") or len(prompt) // 2) if out else 1),
                                            "completion_tokens": max(1, int((out[0] or {}).get("completion_tokens") or len(text) // 2) if out else 1),
                                            "total_tokens": max(1, int((out[0] or {}).get("tokens") or (len(prompt) + len(text)) // 2) if out else 1)}})
+                return
+            if self.path == "/api/app/chat":
+                text = str(payload.get("text") or "").strip()
+                if not text:
+                    self._send(400, {"ok": False, "error": "消息不能为空"})
+                    return
+                if len(text) > 4000:
+                    self._send(413, {"ok": False, "error": "消息超过 4000 字"})
+                    return
+                self._sse_chat(text, model=payload.get("model") or None)
                 return
             if self.path == "/api/events":
                 text = str(payload.get("text") or "").strip()
