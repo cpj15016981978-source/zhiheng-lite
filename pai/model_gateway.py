@@ -34,10 +34,106 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import contextvars
+import threading
+from contextlib import contextmanager
 
 from . import offline as OFF
 from . import network_policy as NP
 from . import exec_guard as EG
+
+
+
+# 统一模型执行槽：交互对话优先，后台任务在每次完整模型调用之间让出执行权。
+# 该锁只覆盖一次 provider completion，不覆盖 Orchestrator 的记忆/工具/后处理。
+_MODEL_PRIORITY = contextvars.ContextVar("pai_model_priority", default="interactive")
+
+
+class ModelCallScheduler:
+    """进程内单模型槽调度器；交互优先、同级 FIFO，并限制连续插队避免后台饿死。"""
+
+    def __init__(self, interactive_burst=3):
+        self._condition = threading.Condition()
+        self._waiters = []
+        self._sequence = 0
+        self._active = False
+        self._local = threading.local()
+        self._interactive_streak = 0
+        self._interactive_burst = max(1, int(interactive_burst))
+
+    @contextmanager
+    def priority(self, name):
+        value = str(name or "interactive").strip().lower()
+        if value not in ("interactive", "background"):
+            raise ValueError("未知模型调度优先级：%s" % value)
+        token = _MODEL_PRIORITY.set(value)
+        try:
+            yield
+        finally:
+            _MODEL_PRIORITY.reset(token)
+
+    def current_priority(self):
+        return _MODEL_PRIORITY.get()
+
+    def _next_waiter(self):
+        interactive = [x for x in self._waiters if x["priority"] == "interactive"]
+        background = [x for x in self._waiters if x["priority"] == "background"]
+        if background and interactive and self._interactive_streak >= self._interactive_burst:
+            return min(background, key=lambda x: x["sequence"])
+        pool = interactive or background
+        return min(pool, key=lambda x: x["sequence"]) if pool else None
+
+    @contextmanager
+    def slot(self):
+        depth = getattr(self._local, "depth", 0)
+        if depth:
+            self._local.depth = depth + 1
+            try:
+                yield
+            finally:
+                self._local.depth -= 1
+            return
+
+        priority = self.current_priority()
+        with self._condition:
+            self._sequence += 1
+            ticket = {"sequence": self._sequence, "priority": priority}
+            self._waiters.append(ticket)
+            while self._active or self._next_waiter() is not ticket:
+                self._condition.wait()
+            self._waiters.remove(ticket)
+            self._active = True
+            self._local.depth = 1
+            if priority == "interactive":
+                self._interactive_streak += 1
+            else:
+                self._interactive_streak = 0
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._local.depth = 0
+                self._active = False
+                self._condition.notify_all()
+
+    def waiting(self):
+        with self._condition:
+            return len(self._waiters)
+
+
+_MODEL_SCHEDULER = ModelCallScheduler()
+
+
+def model_priority(name):
+    return _MODEL_SCHEDULER.priority(name)
+
+
+def model_slot():
+    return _MODEL_SCHEDULER.slot()
+
+
+def current_model_priority():
+    return _MODEL_SCHEDULER.current_priority()
 
 __all__ = ["complete", "active_provider", "price_of", "PRICING", "estimate",
            "guard_spend", "ModelGatewayError"]
@@ -388,7 +484,7 @@ def _require_key(provider):
     return key
 
 
-def complete(prompt, models=None, opts=None, on_delta=None, on_reasoning=None):
+def _complete_unlocked(prompt, models=None, opts=None, on_delta=None, on_reasoning=None):
     """默认单模型调用带 fallback；显式 models 列表保持原有“多模型都跑”语义。"""
     if models is not None:
         return _complete_many(prompt, models=models, opts=opts,
@@ -421,6 +517,14 @@ def complete(prompt, models=None, opts=None, on_delta=None, on_reasoning=None):
                 # 流式已可能吐出部分内容，不能静默重放，直接失败。
                 raise
     raise last if last else ModelGatewayError("没有可用模型")
+
+
+def complete(prompt, models=None, opts=None, on_delta=None, on_reasoning=None):
+    """唯一模型入口：先经统一调度器取得执行槽，再执行网关调用。"""
+    with model_slot():
+        return _complete_unlocked(prompt, models=models, opts=opts,
+                                  on_delta=on_delta, on_reasoning=on_reasoning)
+
 
 
 def _post_json(url, headers, payload, timeout):

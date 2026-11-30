@@ -408,7 +408,8 @@ def run_once(dry_run=True, job_id=None):
         # 安全检查点：只在新的 agent_step 调用开始前领取；不改写正在运行的推理。
         if (job.get("action_type") or "noop") == "agent_step":
             job["_supplementary_instructions"] = JR.consume_instructions(job["id"])
-        out = _execute(job)
+        with M10.model_priority("background"):
+            out = _execute(job)
         verify_spec = (job.get("action_payload") or {}).get("verify")
         if verify_spec:
             ver = VF.verify(verify_spec, out)
