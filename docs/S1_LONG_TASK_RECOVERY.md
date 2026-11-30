@@ -43,6 +43,7 @@ The checkpoint is deliberately written after the action returns. A process crash
 
 ## Acceptance
 
+- Spawn a real child Python process that writes an `action_checkpoint` to the isolated SQLite database and exits; recover from the parent process and prove the model/action is not invoked again.
 - Simulate a completed first step and a second step persisted as `running` at process exit.
 - Reload the Worker and prove ordinary polling does not reclaim the running step.
 - Prove recovery fails if either operator confirmation is absent.
