@@ -453,6 +453,14 @@ class TestDocumentIndexPurge(unittest.TestCase):
         else:
             os.environ["PAI_DOC_DB"] = self.old_doc_db
 
+    def test_purge_does_not_create_document_db_when_absent(self):
+        from pai import doc_index as DI
+        path = Path(os.environ["PAI_DOC_DB"])
+        self.assertFalse(path.exists())
+        counts = self.m.purge(r"sk-UNIT-[0-9a-f]+")
+        self.assertEqual(counts["doc_index"], 0)
+        self.assertFalse(path.exists())
+
     def test_purge_removes_matching_document_text_and_fts(self):
         from pai import doc_index as DI
         hit = DI.index("profile-a", "secrets.md", "客户密钥 sk-UNIT-7f3a 不应保留")
