@@ -1,0 +1,3 @@
+# Optional local document conversion extension. Not installed by the core app.
+# MarkItDown is MIT; do not install the [all] extra (unneeded cloud/audio extras).
+markitdown==0.1.9
