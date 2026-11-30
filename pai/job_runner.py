@@ -254,6 +254,11 @@ def add_instruction(job_id, text, by="user"):
             raise KeyError(jid)
         if row["status"] in TERMINAL:
             raise ValueError("作业已结束，不能追加指令：%s" % row["status"])
+        checkpoint = c.execute(
+            "SELECT 1 FROM job_events WHERE job_id=? AND type='action_checkpoint' LIMIT 1",
+            (jid,)).fetchone()
+        if checkpoint:
+            raise ValueError("动作结果已持久化；追加要求必须建立新的后续步骤")
         _add(c, jid, "instruction_received", {
             "instruction": instruction, "by": str(by or "user")[:80],
             "delivery": "pending_checkpoint",
@@ -310,11 +315,17 @@ def consume_instructions(job_id):
 
 
 def action_checkpoint(job_id):
-    """读取最近一次已持久化的动作结果；存在时恢复流程不得重复调用动作。"""
+    """读取并校验最近一次动作结果；存在时恢复流程不得重复调用动作。"""
     ev = events(job_id)
     for item in reversed(ev):
         if item.get("type") == "action_checkpoint":
-            return item.get("payload") or {}
+            payload = item.get("payload") or {}
+            encoded = json.dumps(payload.get("output"), ensure_ascii=False, sort_keys=True,
+                                 separators=(",", ":"), allow_nan=False)
+            digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+            if not payload.get("output_sha256") or payload.get("output_sha256") != digest:
+                raise ValueError("动作检查点摘要不匹配；拒绝恢复不完整或被篡改的结果")
+            return payload
     return None
 
 
