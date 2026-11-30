@@ -122,5 +122,41 @@ class JobWorkerTest(unittest.TestCase):
             J.create("坏动作", action_type="shell")
 
 
+
+    def test_checkpoint_retry_does_not_repeat_completed_model_action(self):
+        job = J.create(
+            "可恢复步骤", "生成报告",
+            action_type="agent_step",
+            action_payload={"goal": "完成报告", "step": "整理结果", "verify": {"exit_code": 0}})
+        J.approve(job["id"])
+        model = mock.Mock(return_value=[{"output": "步骤结果", "tokens": 8, "cost": 0}])
+        verification = mock.Mock(side_effect=[
+            {"ok": False, "checks": [{"check": "temporary", "ok": False}]},
+            {"ok": True, "checks": [{"check": "temporary", "ok": True}]},
+        ])
+        with mock.patch.object(W.AIP, "complete", model), mock.patch.object(W.VF, "verify", verification):
+            first = W.run_once(dry_run=False, job_id=job["id"])
+            self.assertFalse(first["ok"])
+            self.assertEqual(J.get(job["id"])["status"], "pending")
+            self.assertIsNotNone(J.action_checkpoint(job["id"]))
+            second = W.run_once(dry_run=False, job_id=job["id"])
+        self.assertTrue(second["ok"])
+        self.assertEqual(model.call_count, 1, "已有动作检查点时只能继续验证和收尾")
+        self.assertEqual(J.get(job["id"])["status"], "done")
+        self.assertIn("action_checkpoint_reused", [e["type"] for e in J.events(job["id"])])
+
+    def test_false_action_result_never_becomes_done_without_custom_verify(self):
+        job = J.create(
+            "空结果不能完成", "输出报告",
+            action_type="agent_step",
+            action_payload={"goal": "完成任务", "step": "输出结果"})
+        J.approve(job["id"])
+        with mock.patch.object(W.AIP, "complete",
+                               return_value=[{"output": "", "tokens": 0, "cost": 0}]):
+            out = W.run_once(dry_run=False, job_id=job["id"])
+        self.assertFalse(out["ok"])
+        self.assertNotEqual(J.get(job["id"])["status"], "done")
+        self.assertIsNone(J.action_checkpoint(job["id"]))
+
 if __name__ == "__main__":
     unittest.main()
