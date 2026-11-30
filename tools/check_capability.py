@@ -246,7 +246,7 @@ def _check_one(name, fields, problems, adrs=None):
     return out
 
 
-def scan(pai_dir=None, pending=None, adrs="auto"):
+def scan(pai_dir=None, pending=None, adrs="auto", internal_adapters=None):
     """走查一个模块目录。返回 (已登记名单, 欠账名单, 违规清单)。
 
     欠账名单是【关于被扫的那个目录】的说法，所以跟着目录一起传：检查真实脊柱用
@@ -256,6 +256,9 @@ def scan(pai_dir=None, pending=None, adrs="auto"):
     """
     pai_dir = pai_dir or PAI_DIR
     pending = PENDING if pending is None else pending
+    internal_adapters = (INTERNAL_ADAPTERS if internal_adapters is None and
+                         os.path.abspath(pai_dir) == os.path.abspath(PAI_DIR)
+                         else (internal_adapters or {}))
     adrs = _adr_index() if adrs == "auto" else adrs
     files = sorted(f for f in os.listdir(pai_dir) if f.endswith(".py"))
     registered, violations, seen = {}, [], set()
@@ -278,8 +281,8 @@ def scan(pai_dir=None, pending=None, adrs="auto"):
                 violations.append("%s: 欠账名单里必须有理由，不能空挂" % fname)
             seen.add(fname)
             continue
-        if fname in INTERNAL_ADAPTERS:
-            if not str(INTERNAL_ADAPTERS[fname]).strip():
+        if fname in internal_adapters:
+            if not str(internal_adapters[fname]).strip():
                 violations.append("%s: 内部适配器名单里必须写明边界" % fname)
             seen.add(fname)
             continue
@@ -287,7 +290,7 @@ def scan(pai_dir=None, pending=None, adrs="auto"):
     for fname in pending:
         if fname not in seen:
             violations.append("欠账名单过期：%s 已不在目录里，条目要删掉" % fname)
-    for fname in INTERNAL_ADAPTERS:
+    for fname in internal_adapters:
         if fname not in seen:
             violations.append("内部适配器名单过期：%s 已不在目录里，条目要删掉" % fname)
     return registered, {f: pending[f] for f in files
