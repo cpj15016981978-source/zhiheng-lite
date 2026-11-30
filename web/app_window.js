@@ -25,6 +25,13 @@ async function send(){
  catch(e){target.classList.remove("pending");target.textContent="本条消息失败："+e.message;}
  finally{active.delete(id);updatePending();}
 }
+async function loadTasks(){
+ try{const r=await fetch("/api/app/tasks");const d=await r.json();if(!r.ok)throw new Error(d.error||"读取失败");
+ const select=$("taskSelect"),current=$("taskId").value;select.innerHTML='<option value="">选择一个后台任务…</option>';
+ for(const task of (d.items||[])){const opt=document.createElement("option");opt.value=task.id;opt.textContent=(task.title||task.id)+" · "+task.status;select.append(opt);}
+ if(current)select.value=current;
+ }catch(e){$("taskStatus").textContent="任务列表读取失败："+e.message;}
+}
 async function refreshTask(){
  const id=$("taskId").value.trim();if(!id)return;
  $("taskStatus").textContent="读取中…";
@@ -36,12 +43,12 @@ async function refreshTask(){
 async function sendInstruction(){
  const id=$("taskId").value.trim(),instruction=$("instruction").value.trim();if(!id||!instruction)return;
  $("instructionStatus").textContent="提交中…";
- try{const r=await fetch("/api/app/tasks/"+encodeURIComponent(id)+"/instructions",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({instruction})});const d=await r.json();if(!r.ok)throw new Error(d.error||"提交失败");
+ try{const r=await fetch("/api/app/tasks/"+encodeURIComponent(id)+"/instructions",{method:"POST",headers:{"Content-Type":"application/json","X-DSH-Nonce":window.__DSH_NONCE__||""},body:JSON.stringify({instruction})});const d=await r.json();if(!r.ok)throw new Error(d.error||"提交失败");
  $("instruction").value="";$("instructionStatus").textContent="已收到；等待 Worker 安全检查点消费。";await refreshTask();
  }catch(e){$("instructionStatus").textContent="提交失败："+e.message;}
 }
 $("send").addEventListener("click",send);$("message").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();send();}});
-$("refreshTask").addEventListener("click",refreshTask);$("sendInstruction").addEventListener("click",sendInstruction);
+$("refreshTask").addEventListener("click",refreshTask);$("taskSelect").addEventListener("change",()=>{$("taskId").value=$("taskSelect").value;refreshTask();});$("sendInstruction").addEventListener("click",sendInstruction);
 fetch("/api/health").then(r=>r.json()).then(d=>$("connection").textContent="已连接 · "+(d.model||"模型就绪")).catch(()=>$("connection").textContent="后端未连接");
-setInterval(()=>{if($("taskId").value.trim())refreshTask();},5000);
+loadTasks();setInterval(()=>{loadTasks();if($("taskId").value.trim())refreshTask();},5000);
 })();

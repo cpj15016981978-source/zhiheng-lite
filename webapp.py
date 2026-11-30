@@ -1083,6 +1083,8 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/jobs":
             self._send(200, {"enabled": JR.enabled(), "items": JR.list_jobs(),
                              "worker": JW.status()})
+        elif self.path == "/api/app/tasks":
+            self._send(200, {"ok": True, "items": JR.list_jobs()})
         elif self.path.startswith("/api/app/tasks/"):
             parts = self.path.split("/")
             jid = parts[4] if len(parts) > 4 else ""

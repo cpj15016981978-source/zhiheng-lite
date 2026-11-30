@@ -17,7 +17,7 @@ aside{border-left:1px solid var(--line);padding:16px;overflow:auto;background:#1
 <body>
 <header><b>知衡 · 独立 App 窗口</b><small>连续对话 / 任务并行</small><span id="connection">连接中…</span></header>
 <main><section id="conversation" aria-live="polite"><div class="msg"><span class="who">知衡</span><div class="bubble">可以连续发送消息。上一条仍在处理时，新的消息也会进入独立请求，不会取消之前的请求。</div></div></section>
-<aside><h3>后台任务</h3><p>输入正在运行的任务 ID，查看进度并发送补充指令。指令先进入收件箱，待 Worker 安全检查点接入后再消费。</p><input id="taskId" placeholder="任务 ID"><button id="refreshTask">刷新任务</button><div id="taskStatus" class="task">尚未选择任务</div><textarea id="instruction" rows="4" placeholder="给当前任务补充要求…"></textarea><button id="sendInstruction">追加补充指令</button><div id="instructionStatus" class="muted"></div></aside></main>
+<aside><h3>后台任务</h3><p>输入正在运行的任务 ID，查看进度并发送补充指令。指令先进入收件箱，待 Worker 安全检查点接入后再消费。</p><select id="taskSelect"><option value="">选择一个后台任务…</option></select><input id="taskId" placeholder="或手动输入任务 ID"><button id="refreshTask">刷新任务</button><div id="taskStatus" class="task">尚未选择任务</div><textarea id="instruction" rows="4" placeholder="给当前任务补充要求…"></textarea><button id="sendInstruction">追加补充指令</button><div id="instructionStatus" class="muted"></div></aside></main>
 <div id="composer"><textarea id="message" placeholder="继续说，不必等待上一条回答…" rows="2"></textarea><div id="sendrow"><small id="pendingCount">处理中：0 条</small><button id="send">发送</button></div></div>
 <script src="/m1/app_window.js"></script>
 </body></html>
