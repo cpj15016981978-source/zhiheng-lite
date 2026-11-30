@@ -175,5 +175,23 @@ class JobRunnerTest(unittest.TestCase):
         self.assertEqual(J.pending_instructions(job["id"]), [])
 
 
+undefined
+
+    def test_corrupt_action_checkpoint_is_rejected(self):
+        job = J.create("检查损坏检查点")
+        J.start(job["id"])
+        J.save_action_checkpoint(job["id"], {"ok": True, "result": "可信结果"})
+        with sqlite3.connect(self.db) as c:
+            row = c.execute(
+                "SELECT seq,payload FROM job_events WHERE job_id=? AND type='action_checkpoint'",
+                (job["id"],)).fetchone()
+            import json
+            payload = json.loads(row[1])
+            payload["output"]["result"] = "被篡改结果"
+            c.execute("UPDATE job_events SET payload=? WHERE seq=?",
+                      (json.dumps(payload, ensure_ascii=False), row[0]))
+        with self.assertRaisesRegex(ValueError, "摘要不匹配"):
+            J.action_checkpoint(job["id"])
+
 if __name__ == "__main__":
     unittest.main()
