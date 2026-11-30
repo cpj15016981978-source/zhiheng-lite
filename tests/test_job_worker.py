@@ -165,11 +165,14 @@ class JobWorkerTest(unittest.TestCase):
             action_type="agent_step",
             action_payload={"goal": "完成报告", "step": "输出文件"})
         J.approve(job["id"])
-        output = "[写文件: report.md]\\n第一版\\n[/写文件]"
-        with mock.patch.object(W.AIP, "complete",
-                               return_value=[{"output": output, "tokens": 8, "cost": 0}]), \\
-             mock.patch.object(J, "create_file_proposal",
-                               side_effect=RuntimeError("模拟提案持久化失败")):
+        output = "[写文件: report.md]\n第一版\n[/写文件]"
+        with mock.patch.object(
+            W.AIP, "complete",
+            return_value=[{"output": output, "tokens": 8, "cost": 0}],
+        ), mock.patch.object(
+            J, "create_file_proposal",
+            side_effect=RuntimeError("模拟提案持久化失败"),
+        ):
             first = W.run_once(dry_run=False, job_id=job["id"])
         self.assertFalse(first["ok"])
         self.assertNotEqual(J.get(job["id"])["status"], "done")
