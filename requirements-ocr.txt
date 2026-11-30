@@ -6,5 +6,7 @@ ocrmypdf==17.14.2
 
 # External system components are NOT installed by pip:
 # - Tesseract OCR >= 4.1.1 and language packs (chi_sim, chi_tra, eng)
-# - OCRmyPDF: pypdfium2 is used for rasterization; Ghostscript is optional
-# - Platform package managers should install qpdf and recommended Noto fonts.
+# - OCRmyPDF: pypdfium2 is installed as a Python dependency for rasterization;
+#   Ghostscript is optional for some PDF/A workflows.
+# - Install recommended Noto fonts for Chinese and other non-Latin text.
+# - External binaries and language packs are not bundled by pip.
