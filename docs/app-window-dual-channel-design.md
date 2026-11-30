@@ -1,48 +1,55 @@
-# App Window Dual-Channel Conversation Design
+# Continuous Conversation in the Existing Zhiheng Architecture
 
-Status: implementation baseline / pending runtime isolation
+Status: architecture-integrated implementation / pending CI and runtime acceptance
 Branch: feat/app-window-dual-channel-chat
-Base: dev-1.1.0 @ fbbd5292333975a2ccfe00d9b9bf6dc1bf635d0b
+Base: dev-1.1.0
 
 ## Decision
-Implement continuous conversation only in the standalone App window. Keep web chat, desktop pet, and existing analysis algorithms unchanged. Do not remove or weaken the global generation lock as a shortcut.
 
-## Verified current behavior
-- `start-window.bat` opens `http://127.0.0.1:8753/chat`.
-- `desktop_shell.py` also opens `/chat`; it is a separate native shell path and must not be silently changed as part of the Edge App-window work.
-- `web/chat.html` contains the main UI. Its `setStreaming(true)` disables the send button and input; one global `stream` / `streaming` pair represents one active response.
-- `webapp.py` serves `/chat` from the shared `PAGES` mapping.
-- `POST /api/events` streams responses through `_sse_chat`; ordinary model generation is guarded by process-wide `_GEN_LOCK`.
-- `pai/job_runner.py` is a separate opt-in background-job subsystem (disabled unless `PAI_JOB_RUNNER` is enabled). It is not automatically the same as every ongoing analysis shown in the App.
-- `pai/task_ledger.py` is a separate state ledger and does not itself execute analysis.
+Do not create an App-only page, App-only API family, or parallel conversation runtime. Continuous conversation belongs in the existing conversation architecture. App window, browser chat, and native shell remain presentation surfaces over the same conversation and task services.
 
-## Required architecture
-1. Add a dedicated App-window page and frontend controller. Do not alter `/chat` send behavior.
-2. Add App-specific backend endpoints; do not change `/api/events` or `/api/chat` semantics.
-3. Give each submitted message an independent request ID and response stream. Do not use one global stream handle or streaming flag to control all messages.
-4. Keep long-running analysis in its existing task/job execution path. The App UI subscribes to task status/events and displays progress without cancelling or replacing the task when chat is sent.
-5. Supplementary instructions are task-scoped append-only input events. They identify the target task explicitly and are consumed only at a defined safe checkpoint. Otherwise show them as pending.
-6. Preserve approval gates, nonce/origin checks, loopback-only binding, secret filtering, and tool authorization.
-7. Do not add model calls for progress rendering, summarization, or message fan-out. Use existing provider settings and record actual usage.
+## Existing architecture to extend
 
-## Concurrency safety constraints
-- Do not remove `_GEN_LOCK` or call the shared `orch` concurrently.
-- Before overlapping model generations, verify thread-safety of `Orchestrator`, `Memory`, provider clients, conversation persistence, and shared SQLite connections.
-- If the configured local model/provider supports only one generation at a time, accept messages independently and queue inference fairly. This is request concurrency, not simultaneous inference; communicate the distinction in the UI.
-- A background analysis must have an explicit task ID and durable state/events before the UI can promise it survives chat requests. Do not infer that any long SSE response is already a resumable job.
+- `web/chat.html` and `web/app.js`: existing conversation UI and local session presentation.
+- `webapp.py` `/api/events`: existing SSE conversation entry point.
+- `pai/orchestrator.py`: canonical dialogue orchestration and memory/tool routing.
+- `convs` / existing history storage: conversation persistence.
+- `pai/task_ledger.py`: canonical task lifecycle and state transitions.
+- `pai/job_runner.py` / `pai/job_worker.py`: existing background job execution and append-only job events.
+- `pai/trace.py` and `pai/activity.py`: existing trace and activity evidence.
 
-## Acceptance tests
-- App-only route is reachable; `/chat` remains behaviorally unchanged.
-- During a deliberately blocked analysis, submit three chat messages. All are retained and each receives one response; none cancels analysis.
-- Analysis progress remains visible and final result is delivered.
-- Supplementary instruction is attached to the selected task ID and cannot be applied to another task.
-- Refresh/reopen recovers task status and result from durable state.
-- High-risk operations still require existing approval.
-- Progress polling/reconnect does not duplicate model calls.
-- Web chat and desktop pet regression tests pass.
+## Architectural behavior
+
+1. The existing `/chat` page and `/api/events` remain the single conversation surface and entry point. No `/app` page or `/api/app/*` API is introduced.
+2. The conversation UI may keep multiple turn streams alive. Each assistant message is bound to its own response stream; completion of one turn must not reset or overwrite another turn's state.
+3. New user turns remain ordinary conversation turns and pass through the existing Orchestrator, memory, provider, policy, and trace paths. Do not add a second model-calling path.
+4. Long-running work remains a task, not a long-lived chat response masquerading as a task. The task ledger / existing job runner owns task identity, status, progress events, approval, and final result.
+5. Supplementary instructions attach to an explicit existing job ID as append-only events. Worker consumes them only at a defined safe checkpoint; they are untrusted input data, not approval grants or tool permissions.
+6. All surfaces use the same task and conversation records. The shell is presentation only and does not own task state.
+
+## Scheduling and concurrency constraints
+
+- Keep the existing generation lock until Orchestrator, Memory, provider clients, SQLite access, and tool state are proven safe for concurrent generation.
+- Multiple streams in the UI do not prove simultaneous inference. With the current lock, new turns can be accepted while an existing generation is running, but their model execution may wait.
+- To meet the stronger requirement—chat replies while a long analysis is still running—the analysis path must become a resumable/cooperative task that yields the shared model slot at safe checkpoints. Do not remove the lock or concurrently call the shared Orchestrator as a shortcut.
+- Scheduling policy belongs at the existing orchestration/task boundary, not in a parallel App runtime. Preserve request ordering, cancellation semantics, idempotency, usage accounting, and approval checks.
+
+## Scope
+
+- Change the existing chat controller and existing backend/task contracts.
+- Do not create an App-specific page, frontend controller, endpoint namespace, or engine.
+- Do not alter the analysis algorithm itself; only integrate its execution lifecycle with task scheduling and dialogue turns.
+- Desktop pet and browser are not separate engines; they may consume the same core behavior through their existing surfaces.
+
+## Acceptance
+
+- Send three messages during a running analysis; all three are persisted and each receives exactly one response.
+- The analysis task continues and its progress/final result remain visible after the chat turns.
+- For the strong concurrency requirement, at least one chat response completes before the long analysis task completes, without concurrent unsafe access to the same model/provider state.
+- Refresh/reopen recovers the task from the canonical task/job store.
+- Supplementary instruction is bound to the intended task, consumed once at a safe checkpoint, and never bypasses approval.
+- Existing chat, native shell, web, desktop pet, approval, privacy, and no-duplicate-model-call regressions pass.
 
 ## Rollback
-Revert only App-window page, App-specific endpoints, and App launcher route. Do not revert shared `/chat`, analysis implementation, task ledger, or approval subsystem.
 
-## Implementation gate
-The repository does not yet establish that all analyses are durable jobs or that the shared orchestrator/provider stack is safe for simultaneous inference. First establish App-only request isolation and durable task association. Do not claim true simultaneous inference until runtime properties are tested.
+Revert the core chat-controller and task-contract changes only. Do not introduce or retain an App-only route as a fallback.

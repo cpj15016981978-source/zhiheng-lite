@@ -104,7 +104,7 @@
       b.appendChild(el("span", "session-title", s.title || "新会话"));
       b.appendChild(el("span", "session-meta", fmtTime(s.updatedAt) + " · " + s.messages.length + " 条"));
       b.addEventListener("click", () => {
-        if (state.sending) return;
+        if (state.activeRequests > 0) return;
         state.activeId = s.id;
         save();
         renderSessions();
@@ -115,7 +115,7 @@
       ren.type = "button";
       ren.title = "重命名";
       ren.addEventListener("click", () => {
-        if (state.sending) return;
+        if (state.activeRequests > 0) return;
         const name = window.prompt("会话名称", s.title || "新会话");
         if (name === null) return;
         const t = String(name).trim();
@@ -129,7 +129,7 @@
       del.type = "button";
       del.title = "删除会话";
       del.addEventListener("click", () => {
-        if (state.sending) return;
+        if (state.activeRequests > 0) return;
         if (!window.confirm("删除「" + (s.title || "新会话") + "」？只删本机记录。")) return;
         state.sessions = state.sessions.filter((x) => x.id !== s.id);
         if (!state.sessions.length) {
@@ -480,7 +480,7 @@
   }
 
   function newSession() {
-    if (state.sending) return;
+    if (state.activeRequests > 0) return;
     const s = { id: uid(), title: "新会话", createdAt: now(), updatedAt: now(), messages: [] };
     state.sessions.unshift(s);
     state.sessions = state.sessions.slice(0, MAX_SESSIONS);
