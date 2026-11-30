@@ -178,5 +178,51 @@ class JobWorkerTest(unittest.TestCase):
         self.assertNotEqual(J.get(job["id"])["status"], "done")
         self.assertIsNone(J.action_checkpoint(job["id"]))
 
+
+    def test_corrupt_checkpoint_prevents_worker_replay(self):
+        job = J.create(
+            "损坏检查点", "执行步骤",
+            action_type="agent_step",
+            action_payload={"goal": "完成", "step": "执行"})
+        J.approve(job["id"])
+        J.start(job["id"])
+        J.save_action_checkpoint(job["id"], {
+            "ok": True, "action": "agent_step", "result": "已完成动作",
+            "file_proposals": [], "usage": {"tokens": 1, "cost": 0}, "cost": 0,
+        })
+        import json
+        import sqlite3
+        with sqlite3.connect(J.DB_PATH) as c:
+            row = c.execute(
+                "SELECT seq,payload FROM job_events WHERE job_id=? AND type='action_checkpoint'",
+                (job["id"],)).fetchone()
+            payload = json.loads(row[1])
+            payload["output"]["result"] = "篡改"
+            c.execute("UPDATE job_events SET payload=? WHERE seq=?",
+                      (json.dumps(payload, ensure_ascii=False), row[0]))
+            c.execute("UPDATE jobs SET status='pending',approved=1 WHERE id=?", (job["id"],))
+        with mock.patch.object(W.AIP, "complete") as model:
+            out = W.run_once(dry_run=False, job_id=job["id"])
+        self.assertFalse(out["ok"])
+        self.assertEqual(model.call_count, 0, "检查点损坏时不能重新调用模型")
+        self.assertNotEqual(J.get(job["id"])["status"], "done")
+
+    def test_file_proposal_retry_is_deduplicated_for_same_job(self):
+        job = J.create(
+            "生成提案", "写文件",
+            action_type="agent_step",
+            action_payload={"goal": "生成文件", "step": "输出报告"},
+            plan_id="plan-test", step_index=2)
+        output = "[写文件: report.md]\n报告正文\n[/写文件]"
+        with mock.patch.object(W.AIP, "complete", return_value=[
+            {"output": output, "tokens": 4, "cost": 0}
+        ]) as model:
+            first = W._execute(job)
+            second = W._execute(job)
+        self.assertEqual(model.call_count, 2, "模拟模型动作重试")
+        self.assertEqual(len(J.list_file_proposals()), 1)
+        self.assertFalse(first["file_proposals"][0]["deduplicated"])
+        self.assertTrue(second["file_proposals"][0]["deduplicated"])
+
 if __name__ == "__main__":
     unittest.main()
