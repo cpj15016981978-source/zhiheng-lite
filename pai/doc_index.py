@@ -35,34 +35,53 @@ def _db():
     return pathlib.Path(os.environ.get("PAI_DOC_DB") or ROOT / "doc_index.db")
 
 
-def _ensure_fts(c):
-    """建立 FTS5 辅助索引并补齐旧 chunks；不可用时返回 False。"""
+def _audit(action, decision, target, detail=""):
     try:
+        from pai import exec_guard as EG
+        EG.audit(action, "medium" if action == "document_index" else "low",
+                 decision, str(target)[:200], str(detail)[:500])
+    except Exception:
+        pass
+
+
+def _ensure_fts(c):
+    """建立 FTS5 辅助索引；只在首次迁移时回填，避免每次检索全表扫描。"""
+    try:
+        existed = c.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks_fts'"
+        ).fetchone() is not None
         c.execute(
             "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5("
             "doc_id UNINDEXED, seq UNINDEXED, tokens, tokenize='unicode61')"
         )
-        # 幂等迁移：旧版 chunks 仍是权威数据源，FTS 只作为可重建索引。
-        c.execute(
-            "INSERT INTO chunks_fts(doc_id,seq,tokens) "
-            "SELECT c.doc_id,c.seq,? FROM chunks c "
-            "WHERE NOT EXISTS (SELECT 1 FROM chunks_fts f "
-            "WHERE f.doc_id=c.doc_id AND CAST(f.seq AS INTEGER)=c.seq)",
-            ("",),
-        )
-        rows = c.execute(
-            "SELECT rowid,doc_id,seq FROM chunks_fts WHERE tokens=''"
-        ).fetchall()
-        for row in rows:
-            source = c.execute(
-                "SELECT text FROM chunks WHERE doc_id=? AND seq=?",
-                (row["doc_id"], int(row["seq"])),
-            ).fetchone()
-            if source:
-                c.execute(
-                    "UPDATE chunks_fts SET tokens=? WHERE rowid=?",
-                    (" ".join(_tokens(source["text"])), row["rowid"]),
-                )
+        c.execute("CREATE TABLE IF NOT EXISTS doc_index_meta (key TEXT PRIMARY KEY, value TEXT)")
+        marker = c.execute(
+            "SELECT value FROM doc_index_meta WHERE key='fts_backfill_v1'"
+        ).fetchone()
+        if not existed or marker is None:
+            c.execute(
+                "INSERT INTO chunks_fts(doc_id,seq,tokens) "
+                "SELECT ch.doc_id,ch.seq,? FROM chunks ch "
+                "WHERE NOT EXISTS (SELECT 1 FROM chunks_fts f "
+                "WHERE f.doc_id=ch.doc_id AND CAST(f.seq AS INTEGER)=ch.seq)",
+                ("",),
+            )
+            rows = c.execute(
+                "SELECT rowid,doc_id,seq FROM chunks_fts WHERE tokens=''"
+            ).fetchall()
+            for row in rows:
+                source = c.execute(
+                    "SELECT text FROM chunks WHERE doc_id=? AND seq=?",
+                    (row["doc_id"], int(row["seq"])),
+                ).fetchone()
+                if source:
+                    c.execute(
+                        "UPDATE chunks_fts SET tokens=? WHERE rowid=?",
+                        (" ".join(_tokens(source["text"])), row["rowid"]),
+                    )
+            c.execute(
+                "INSERT OR REPLACE INTO doc_index_meta(key,value) VALUES('fts_backfill_v1','done')"
+            )
         c.commit()
         return True
     except sqlite3.OperationalError:
@@ -85,6 +104,8 @@ def _conn():
     create index if not exists ix_chunks_doc on chunks(doc_id, seq);
     create index if not exists ix_documents_profile_sha
       on documents(profile, sha256);
+    create index if not exists ix_documents_profile_name
+      on documents(profile, name);
     """)
     _ensure_fts(c)
     return c
@@ -145,6 +166,16 @@ def _fallback_search(rows, query, k):
     return scored[:k]
 
 
+def _delete_doc_rows(c, doc_ids):
+    for doc_id in doc_ids:
+        try:
+            c.execute("DELETE FROM chunks_fts WHERE doc_id=?", (doc_id,))
+        except sqlite3.OperationalError:
+            pass
+        c.execute("DELETE FROM chunks WHERE doc_id=?", (doc_id,))
+        c.execute("DELETE FROM documents WHERE id=?", (doc_id,))
+
+
 def index(profile, name, text):
     chunks = _chunks(text)
     if not chunks:
@@ -156,39 +187,59 @@ def index(profile, name, text):
     raw_text = str(text)
     sha = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
     c = _conn()
+    replaced = 0
     try:
-        old = c.execute(
-            "select id from documents where profile=? and sha256=? limit 1",
+        old_same = c.execute(
+            "SELECT id FROM documents WHERE profile=? AND sha256=? LIMIT 1",
             (profile, sha),
         ).fetchone()
-        if old:
-            c.execute("update documents set name=? where id=?", (doc_name, old["id"]))
+        if old_same:
+            # Same content under a new display name: dedupe, but do not leave
+            # stale same-name records behind.
+            stale = [r["id"] for r in c.execute(
+                "SELECT id FROM documents WHERE profile=? AND name=? AND id<>?",
+                (profile, doc_name, old_same["id"]),
+            ).fetchall()]
+            _delete_doc_rows(c, stale)
+            c.execute("UPDATE documents SET name=? WHERE id=?", (doc_name, old_same["id"]))
             c.commit()
-            return {"doc_id": old["id"], "chunks": 0, "name": doc_name, "skipped": True}
+            _audit("document_index", "allow", doc_name,
+                   "profile=%s duplicate=true removed_old=%d" % (profile, len(stale)))
+            return {"doc_id": old_same["id"], "chunks": 0, "name": doc_name,
+                    "skipped": True, "replaced": len(stale)}
+        stale = [r["id"] for r in c.execute(
+            "SELECT id FROM documents WHERE profile=? AND name=?",
+            (profile, doc_name),
+        ).fetchall()]
+        _delete_doc_rows(c, stale)
+        replaced = len(stale)
         c.execute(
-            "insert into documents(id,profile,name,sha256,created_at) values(?,?,?,?,?)",
+            "INSERT INTO documents(id,profile,name,sha256,created_at) VALUES(?,?,?,?,?)",
             (doc_id, profile, doc_name, sha, ts),
         )
         c.executemany(
-            "insert into chunks(doc_id,seq,text) values(?,?,?)",
+            "INSERT INTO chunks(doc_id,seq,text) VALUES(?,?,?)",
             [(doc_id, seq, chunk) for seq, chunk in enumerate(chunks)],
         )
         try:
             c.executemany(
-                "insert into chunks_fts(doc_id,seq,tokens) values(?,?,?)",
+                "INSERT INTO chunks_fts(doc_id,seq,tokens) VALUES(?,?,?)",
                 [(doc_id, seq, " ".join(_tokens(chunk)))
                  for seq, chunk in enumerate(chunks)],
             )
         except sqlite3.OperationalError:
-            # FTS5 is an optimization; chunks remains the source of truth.
             pass
         c.commit()
+        _audit("document_index", "allow", doc_name,
+               "profile=%s chunks=%d replaced=%d" % (profile, len(chunks), replaced))
     except Exception:
         c.rollback()
+        _audit("document_index", "deny", doc_name, "profile=%s transaction_failed" % profile)
         raise
     finally:
         c.close()
-    return {"doc_id": doc_id, "chunks": len(chunks), "name": doc_name}
+    return {"doc_id": doc_id, "chunks": len(chunks), "name": doc_name,
+            "replaced": replaced}
 
 
 def list_docs(profile):
@@ -210,22 +261,19 @@ def delete_doc(profile, doc_id):
     c = _conn()
     try:
         row = c.execute(
-            "select id from documents where id=? and profile=?",
+            "select id,name from documents where id=? and profile=?",
             (str(doc_id), str(profile)),
         ).fetchone()
         if not row:
+            _audit("document_delete", "deny", str(doc_id), "profile_scope_mismatch")
             return False
-        try:
-            c.execute("delete from chunks_fts where doc_id=?", (str(doc_id),))
-        except sqlite3.OperationalError:
-            pass
-        c.execute("delete from chunks where doc_id=?", (str(doc_id),))
-        c.execute("delete from documents where id=? and profile=?",
-                  (str(doc_id), str(profile)))
+        _delete_doc_rows(c, [str(doc_id)])
         c.commit()
+        _audit("document_delete", "allow", row["name"], "profile=%s" % str(profile))
         return True
     except Exception:
         c.rollback()
+        _audit("document_delete", "deny", str(doc_id), "transaction_failed")
         raise
     finally:
         c.close()
@@ -294,17 +342,14 @@ def purge_text(pattern):
             ).fetchall()
             if any(rx.search(chunk["text"] or "") for chunk in chunks):
                 doomed.append(row["id"])
-        for doc_id in doomed:
-            try:
-                c.execute("delete from chunks_fts where doc_id=?", (doc_id,))
-            except sqlite3.OperationalError:
-                pass
-            c.execute("delete from chunks where doc_id=?", (doc_id,))
-            c.execute("delete from documents where id=?", (doc_id,))
+        _delete_doc_rows(c, doomed)
         c.commit()
+        if doomed:
+            _audit("document_purge", "allow", "doc_index", "removed=%d" % len(doomed))
         return len(doomed)
     except Exception:
         c.rollback()
+        _audit("document_purge", "deny", "doc_index", "transaction_failed")
         raise
     finally:
         c.close()
