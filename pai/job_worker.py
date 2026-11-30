@@ -461,7 +461,7 @@ def run_once(dry_run=True, job_id=None):
             instruction_batch = []
             # 读取指令不等于消费；只有动作输出和消费标记同事务落库后才确认送达。
             if (job.get("action_type") or "noop") == "agent_step":
-                instruction_batch = JR.consume_instructions(job["id"])
+                instruction_batch = JR.begin_action(job["id"])
                 job["_supplementary_instructions"] = instruction_batch
             with M10.model_priority("background"):
                 out = _execute(job)
