@@ -84,6 +84,32 @@ class DocIndexTest(unittest.TestCase):
         self.assertTrue(hits)
         self.assertEqual(hits[0]["doc_id"], out["doc_id"])
 
+    def test_reimport_same_name_replaces_old_version_and_fts(self):
+        first = DI.index("work", "report.md", "第一版独有词孔雀 内容")
+        second = DI.index("work", "report.md", "第二版独有词长颈鹿 内容")
+        self.assertNotEqual(first["doc_id"], second["doc_id"])
+        self.assertEqual(second["replaced"], 1)
+        self.assertEqual(len(DI.list_docs("work")), 1)
+        self.assertEqual(DI.search_all("work", "孔雀"), [])
+        hits = DI.search_all("work", "长颈鹿")
+        self.assertTrue(hits)
+        self.assertEqual(hits[0]["doc_id"], second["doc_id"])
+
+    def test_reimport_same_name_does_not_cross_profile(self):
+        first = DI.index("work", "report.md", "工作版包含孔雀")
+        other = DI.index("side", "report.md", "副业版包含长颈鹿")
+        DI.index("work", "report.md", "工作新版包含企鹅")
+        self.assertTrue(DI.search_all("side", "长颈鹿"))
+        self.assertEqual(DI.search_all("work", "孔雀"), [])
+
+    def test_index_audit_never_contains_document_body(self):
+        from unittest import mock
+        with mock.patch("pai.exec_guard.audit") as audit:
+            DI.index("work", "private.md", "不可记录的正文秘密")
+        self.assertTrue(audit.called)
+        args = audit.call_args.args
+        self.assertNotIn("不可记录的正文秘密", repr(args))
+
     def test_empty_query_returns_no_results(self):
         DI.index("work", "a.md", "工厂对账")
         self.assertEqual(DI.search_all("work", "   "), [])
