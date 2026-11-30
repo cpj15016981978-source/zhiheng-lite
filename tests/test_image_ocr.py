@@ -34,6 +34,36 @@ class ImageOcrTest(unittest.TestCase):
             with self.assertRaisesRegex(OCR.OcrError, "引擎执行失败"):
                 OCR.extract(b"image", ".png")
 
+    def test_output_is_bounded_and_temp_files_are_removed(self):
+        paths = []
+
+        def fake_run(command, env, **kwargs):
+            paths.extend([env["IMG"], env["OUT"]])
+            with open(env["OUT"], "w", encoding="utf-8") as stream:
+                stream.write("字" * (OCR.MAX_TEXT + 50))
+            return mock.Mock(returncode=0)
+
+        with mock.patch.object(OCR.subprocess, "run", side_effect=fake_run):
+            result = OCR.extract(b"image", ".png")
+        self.assertEqual(len(result), OCR.MAX_TEXT)
+        import os
+        self.assertTrue(paths)
+        self.assertTrue(all(not os.path.exists(path) for path in paths))
+
+    def test_timeout_is_reported_and_temp_files_are_removed(self):
+        paths = []
+
+        def fake_timeout(command, env, **kwargs):
+            paths.extend([env["IMG"], env["OUT"]])
+            raise OCR.subprocess.TimeoutExpired(command, 60)
+
+        with mock.patch.object(OCR.subprocess, "run", side_effect=fake_timeout):
+            with self.assertRaisesRegex(OCR.OcrError, "超时"):
+                OCR.extract(b"image", ".png")
+        import os
+        self.assertTrue(paths)
+        self.assertTrue(all(not os.path.exists(path) for path in paths))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
