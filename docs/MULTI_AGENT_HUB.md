@@ -40,6 +40,9 @@ Do not put secrets in source files, workflow YAML, Issues, PR descriptions or lo
 
 If the URL is absent, the workflow emits a notice and skips delivery. If the URL exists but the secret is absent, it fails closed.
 
+
+**Default-branch requirement:** this repository's default branch is `main`. GitHub requires `issue_comment` and `workflow_run` workflows to exist on the default branch for those events to trigger. Merging this PR into `dev-1.1.0` alone will not activate the full notification flow; after GPT review, the workflow must also be promoted to `main` (the current `main` and `dev-1.1.0` baseline SHAs were checked as identical when this PR was prepared).
+
 ## Muse webhook contract
 
 Method: \`POST\`  
