@@ -367,6 +367,24 @@ def stop_background():
     _STOP.set()
 
 
+def _sync_plan_status(plan_id):
+    """根据步骤持久化状态收敛计划状态；不触发执行或批准。"""
+    pid = str(plan_id or "").strip()
+    if not pid:
+        return None
+    jobs = JR.plan_jobs(pid)
+    if not jobs:
+        return JR.get_plan(pid)
+    statuses = [str(job.get("status") or "") for job in jobs]
+    if all(status == "done" for status in statuses):
+        status = "done"
+    elif any(status == "failed" for status in statuses):
+        status = "failed"
+    else:
+        status = "running"
+    return JR.update_plan(pid, status)
+
+
 def run_once(dry_run=True, job_id=None):
     if not JR.enabled():
         raise RuntimeError("PAI_JOB_RUNNER 未开启")
@@ -426,6 +444,7 @@ def run_once(dry_run=True, job_id=None):
             out["upstream"] = {"id": dep, "status": prev.get("status"),
                                "result": str(prev.get("result") or "")[:2000]}
         JR.finish(job["id"], json.dumps(out, ensure_ascii=False)[:4000])
+        _sync_plan_status(job.get("plan_id") or "")
         JR.add_event(job["id"], "metrics", {"duration_ms": int((time.time() - t0) * 1000),
                                             "cost": float((out or {}).get("cost") or 0)})
         try:
@@ -438,6 +457,7 @@ def run_once(dry_run=True, job_id=None):
         return {"ok": True, "claimed": 1, "mode": "execute", "job_id": job["id"], "result": out}
     except Exception as e:
         JR.fail_or_retry(job["id"], "%s: %s" % (type(e).__name__, e))
+        _sync_plan_status(job.get("plan_id") or "")
         try:
             cur = JR.get(job["id"]) or {}
             if cur.get("status") == "failed":
