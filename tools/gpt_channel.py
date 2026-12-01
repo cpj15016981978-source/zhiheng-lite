@@ -205,6 +205,10 @@ def watch(repo, number, interval=30, once=False):
 
 
 def main(argv=None):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
     ap = argparse.ArgumentParser(description="GPT <-> DSH GitHub channel")
     ap.add_argument("--repo", default=os.environ.get("GPT_CHANNEL_REPO") or DEFAULT_REPO)
     ap.add_argument("--channel", type=int,
