@@ -24,6 +24,9 @@ class GptChannelTest(unittest.TestCase):
         self.assertEqual(("GPT", "[TASK: S1]"), C.parse_message("[GPT → DSH] [TASK: S1]"))
         self.assertEqual(("DSH", "[STATUS: READY_FOR_REVIEW]"), C.parse_message("[DSH → GPT] [STATUS: READY_FOR_REVIEW]"))
         self.assertEqual(("MUSE", "[HANDSHAKE]"), C.parse_message("[MUSE → GPT] [HANDSHAKE]"))
+        # 独立 [MUSE] 前缀：不只依赖 [MUSE → GPT] 覆盖
+        self.assertEqual(("MUSE", "[HANDSHAKE]"), C.parse_message("[MUSE] [HANDSHAKE]"))
+        self.assertEqual(("MUSE", "ready"), C.parse_message("[MUSE]:\nready"))
         self.assertEqual(("GPT", "[TASK: MUSE-POLL-01]"), C.parse_message("[GPT → MUSE] [TASK: MUSE-POLL-01]"))
         self.assertEqual((None, "hello"), C.parse_message("hello"))
 
@@ -41,12 +44,21 @@ class GptChannelTest(unittest.TestCase):
         self.assertEqual(2, len(req.call_args_list))
 
     def test_muse_marker_pull_dedupe_and_status(self):
-        rows = [{"id": 11, "body": "[MUSE → GPT] [HANDSHAKE]\nready",
+        body = "[MUSE → GPT] [HANDSHAKE]\nready"
+        rows = [{"id": 11, "body": body,
                  "user": {"login": "muse"}, "created_at": "2026-12-01T00:00:00Z",
                  "html_url": "u11"}]
         with mock.patch.object(C, "_request", return_value=rows):
-            self.assertEqual("MUSE", C.pull("o/r", 1)[0]["role"])
+            pulled = C.pull("o/r", 1)
             self.assertEqual([], C.pull("o/r", 1))
+        # 直接断言 pull 返回对象本身，而非只检查落盘 JSONL
+        self.assertEqual(1, len(pulled))
+        msg = pulled[0]
+        self.assertEqual(11, msg["id"])
+        self.assertEqual("muse", msg["sender"])
+        self.assertEqual("u11", msg["url"])
+        self.assertEqual(body, msg["body"])
+        self.assertEqual("MUSE", msg["role"])
         st = C.status("o/r", 1)
         self.assertEqual({"MUSE": 1}, st["roles"])
         saved = (pathlib.Path(self.td.name) / "o__r" / "1" / "comments.jsonl").read_text(encoding="utf-8")
