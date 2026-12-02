@@ -8,10 +8,12 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 class ProductizationTest(unittest.TestCase):
-    def test_apache_license_present(self):
+    def test_noncommercial_license_present(self):
         text = (ROOT / "LICENSE").read_text(encoding="utf-8")
-        self.assertIn("Apache License", text)
-        self.assertIn("Version 2.0", text)
+        self.assertIn("PolyForm Noncommercial License 1.0.0", text)
+        self.assertIn("Required Notice: Copyright 2026", text)
+        self.assertIn("Noncommercial Purposes", text)
+        self.assertTrue((ROOT / "LICENSE-APACHE-2.0").exists())
         self.assertTrue((ROOT / "NOTICE").exists())
         self.assertTrue((ROOT / "THIRD_PARTY.md").exists())
         self.assertTrue((ROOT / "SECURITY.md").exists())
