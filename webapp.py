@@ -1358,9 +1358,14 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/v1/chat/completions":
                 key = _local_api_key()
                 require = os.environ.get("PAI_LOCAL_API_REQUIRE_KEY", "1").strip().lower() not in ("0", "off", "false", "no")
-                if require and key and self.headers.get("Authorization", "") != ("Bearer " + key):
-                    self._send(401, {"error": {"message": "invalid api key", "type": "authentication_error"}})
-                    return
+                if require:
+                    # Missing/empty key (including DPAPI failure) must fail closed.
+                    if not key:
+                        self._send(503, {"error": {"message": "local api key unavailable", "type": "server_error"}})
+                        return
+                    if self.headers.get("Authorization", "") != ("Bearer " + key):
+                        self._send(401, {"error": {"message": "invalid api key", "type": "authentication_error"}})
+                        return
                 msgs = payload.get("messages")
                 if not isinstance(msgs, list) or not msgs:
                     self._send(400, {"error": {"message": "messages must be a non-empty list", "type": "invalid_request_error"}})
