@@ -5,6 +5,7 @@ from __future__ import annotations
 from pai import paths
 
 import datetime
+import hashlib
 import json
 import re
 import os
@@ -99,14 +100,20 @@ def _execute(job):
         if not prior and job.get("depends_on"):
             prev = JR.get(job.get("depends_on")) or {}
             prior = str(prev.get("result") or "")[:6000]
+        extra_instructions = job.get("_supplementary_instructions") or []
+        extra_block = ""
+        if extra_instructions:
+            extra_block = "\n补充要求（用户在本步骤开始前追加；与当前任务目标一并考虑）：\n" + "\n".join(
+                "- " + JR.untrusted_text("用户补充要求", item.get("instruction", ""))
+                for item in extra_instructions)
         prompt = (
             "你是知衡里的执行代理。按目标完成当前这一步，只输出结果，不要解释你是什么模型。\n"
-            "目标：%s\n已完成上下文：%s\n当前步骤：%s\n"
+            "目标：%s\n已完成上下文：%s\n当前步骤：%s%s\n"
             "如果需要写文件，必须只输出下面这种格式，不要输出额外正文：\n"
             "[写文件: report.md]\n文件内容\n[/写文件]\n"
             "文件名只能是英文/数字/下划线/横线，后缀限 txt/md/csv/json/html/py，不要带路径。"
             % (JR.untrusted_text("目标", goal), JR.untrusted_text("上下文", prior[-6000:]),
-               JR.untrusted_text("步骤", step))
+               JR.untrusted_text("步骤", step), extra_block)
         )
         outs = AIP.complete(prompt)
         try:
@@ -119,10 +126,14 @@ def _execute(job):
         proposals = []
         for m in re.finditer(r"\[写文件:\s*([^\]]+)\]\s*\n(.*?)\[/写文件\]", text, re.S):
             try:
+                proposal_name = m.group(1).strip()
                 proposals.append(JR.create_file_proposal(
-                    m.group(1).strip(), m.group(2).strip("\n"),
+                    proposal_name, m.group(2).strip("\n"),
                     plan_id=str(job.get("plan_id") or ""),
-                    step_index=int(job.get("step_index") or 0)))
+                    step_index=int(job.get("step_index") or 0),
+                    job_id=str(job.get("id") or ""),
+                    idempotency_key="job:%s:file:%s" % (
+                        str(job.get("id") or ""), proposal_name.lower())))
             except Exception as e:
                 proposals.append({"error": "%s: %s" % (type(e).__name__, e)})
         if not proposals and re.search(r"(写|保存|生成|输出|整理).*(文件|报告|周报|文档|表格)|"
@@ -131,7 +142,10 @@ def _execute(job):
                 name = "plan-step-%s.md" % (int(job.get("step_index") or 0) + 1)
                 proposals.append(JR.create_file_proposal(
                     name, text, plan_id=str(job.get("plan_id") or ""),
-                    step_index=int(job.get("step_index") or 0)))
+                    step_index=int(job.get("step_index") or 0),
+                    job_id=str(job.get("id") or ""),
+                    idempotency_key="job:%s:file:%s" % (
+                        str(job.get("id") or ""), name.lower())))
             except Exception as e:
                 proposals.append({"error": "%s: %s" % (type(e).__name__, e)})
         return {"ok": bool(text), "action": "agent_step", "step": step,
@@ -360,6 +374,25 @@ def stop_background():
     _STOP.set()
 
 
+def _validate_action_output(action_type, output):
+    """完成动作后先验证结果信封；不允许 ok:false 或不可持久化输出进入 done。"""
+    if not isinstance(output, dict):
+        raise ValueError("动作结果必须是对象")
+    if output.get("ok") is not True:
+        raise ValueError("动作未返回明确的 ok=true 结果")
+    for proposal in output.get("file_proposals") or []:
+        if isinstance(proposal, dict) and proposal.get("error"):
+            raise ValueError("文件提案未能可靠持久化：" + str(proposal.get("error"))[:300])
+    try:
+        encoded = json.dumps(output, ensure_ascii=False, sort_keys=True,
+                             separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("动作结果不可序列化：%s" % exc)
+    if len(encoded.encode("utf-8")) > 128 * 1024:
+        raise ValueError("动作结果超过 128KB，不能安全持久化")
+    return encoded
+
+
 def run_once(dry_run=True, job_id=None):
     if not JR.enabled():
         raise RuntimeError("PAI_JOB_RUNNER 未开启")
@@ -399,22 +432,61 @@ def run_once(dry_run=True, job_id=None):
     import time
     t0 = time.time()
     try:
-        out = _execute(job)
+        # 若上次动作已写入持久化检查点，恢复时只继续验证/收尾，不重复调用模型或动作。
+        checkpoint = JR.action_checkpoint(job["id"])
+        if checkpoint:
+            out = checkpoint.get("output")
+            JR.add_event(job["id"], "action_checkpoint_reused", {
+                "output_sha256": checkpoint.get("output_sha256", "")})
+        else:
+            instruction_batch = []
+            # 读取指令不等于消费；只有动作输出和消费标记同事务落库后才确认送达。
+            if (job.get("action_type") or "noop") == "agent_step":
+                instruction_batch = JR.begin_action(job["id"])
+                job["_supplementary_instructions"] = instruction_batch
+            out = _execute(job)
+            _validate_action_output(job.get("action_type") or "noop", out)
+            JR.save_action_checkpoint(
+                job["id"], out,
+                instruction_seqs=[item.get("seq") for item in instruction_batch])
+        _validate_action_output(job.get("action_type") or "noop", out)
+
+        # 所有成功动作都写入结果信封验证；显式 verify 规则再追加业务验收。
+        checks = [
+            {"check": "action_result_ok", "ok": out.get("ok") is True,
+             "detail": "动作必须明确返回 ok=true"},
+            {"check": "result_serializable", "ok": True,
+             "detail": "动作结果已通过 JSON 持久化检查"},
+        ]
         verify_spec = (job.get("action_payload") or {}).get("verify")
         if verify_spec:
-            ver = VF.verify(verify_spec, out)
-            out = dict(out) if isinstance(out, dict) else {"result": out}
-            out["verification"] = ver
-            JR.add_event(job["id"], "verified", ver)
-            if not ver.get("ok"):
-                raise ValueError("验收未通过：" + str(ver.get("checks"))[:500])
+            business_verification = VF.verify(verify_spec, out)
+            checks.append({
+                "check": "custom_verify",
+                "ok": business_verification.get("ok") is True,
+                "detail": "显式 verify 必须整体通过；空 checks 不得放行",
+            })
+            checks.extend(business_verification.get("checks") or [])
+        ver = {"ok": all(item.get("ok") is True for item in checks), "checks": checks}
+        out = dict(out)
+        out["verification"] = ver
+        JR.add_event(job["id"], "verified", ver)
+        if not ver.get("ok"):
+            raise ValueError("验收未通过：" + str(ver.get("checks"))[:500])
+
         dep = job.get("depends_on") or ""
         if dep:
             prev = JR.get(dep) or {}
-            out = dict(out) if isinstance(out, dict) else {"ok": True, "result": out}
             out["upstream"] = {"id": dep, "status": prev.get("status"),
                                "result": str(prev.get("result") or "")[:2000]}
-        JR.finish(job["id"], json.dumps(out, ensure_ascii=False)[:4000])
+        result_json = json.dumps(out, ensure_ascii=False, allow_nan=False)
+        result_bytes = result_json.encode("utf-8")
+        if len(result_bytes) > 32 * 1024:
+            raise ValueError("最终结果超过 32KB，拒绝截断后标记完成")
+        JR.add_event(job["id"], "final_result_verified", {
+            "sha256": hashlib.sha256(result_bytes).hexdigest(),
+            "bytes": len(result_bytes), "verification_ok": True})
+        JR.finish(job["id"], result_json)
         JR.add_event(job["id"], "metrics", {"duration_ms": int((time.time() - t0) * 1000),
                                             "cost": float((out or {}).get("cost") or 0)})
         try:
