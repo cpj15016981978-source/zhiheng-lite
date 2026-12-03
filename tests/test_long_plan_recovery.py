@@ -60,7 +60,7 @@ class LongPlanRecoveryAcceptanceTest(unittest.TestCase):
         self.assertTrue(trace["ok"])
         self.assertEqual([s["status"] for s in trace["steps"]], ["done", "done", "done"])
         self.assertEqual([s["step_index"] for s in trace["steps"]], [0, 1, 2])
-        self.assertEqual(J.get_plan(plan["id"])["status"], "done")
+        self.assertEqual(J.get_plan(plan["id"])["status"], "succeeded")
         for job in jobs:
             self.assertIn("finished", [e["type"] for e in J.events(job["id"])])
 
@@ -154,7 +154,7 @@ print(json.dumps({"plan_id": plan["id"], "job_id": job["id"]}))
         J.approve(jobs[2]["id"])
         with mock.patch.object(W.AIP, "complete", return_value=[{"output": "第三步完成", "tokens": 5, "cost": 0}]):
             self.assertTrue(W.run_once(dry_run=False, job_id=jobs[2]["id"])["ok"])
-        self.assertEqual(J.get_plan(plan["id"])["status"], "done")
+        self.assertEqual(J.get_plan(plan["id"])["status"], "succeeded")
         trace = J.trajectory(plan["id"])
         self.assertEqual([s["status"] for s in trace["steps"]], ["done", "done", "done"])
 
@@ -185,7 +185,7 @@ print(json.dumps({"plan_id": plan["id"], "job_id": job["id"]}))
         J.approve(jobs[2]["id"])
         with mock.patch.object(W.AIP, "complete", return_value=[{"output": "第三步完成", "tokens": 5, "cost": 0}]):
             self.assertTrue(W.run_once(dry_run=False, job_id=jobs[2]["id"])["ok"])
-        self.assertEqual(J.get_plan(plan["id"])["status"], "done")
+        self.assertEqual(J.get_plan(plan["id"])["status"], "succeeded")
         self.assertEqual(J.get(jobs[0]["id"])["attempts"], 0)
         event_types = [e["type"] for e in J.events(jobs[1]["id"])]
         self.assertIn("retry", event_types)

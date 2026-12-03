@@ -523,7 +523,7 @@ def sync_plan_state(plan_id):
         return get_plan(plan_id)
     states = [str(job.get("status") or "pending") for job in jobs]
     if all(state == "done" for state in states):
-        status = "done"
+        status = "succeeded"
     elif any(state in ("failed", "expired") for state in states):
         status = "failed"
     elif any(state == "running" for state in states):
