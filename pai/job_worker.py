@@ -19,6 +19,7 @@ from pai import roi as ROI
 from pai import job_runner as JR
 from pai import verifier as VF
 from pai import model_usage as MU
+from pai import model_gateway as M10
 from pai import ai_provider as AIP
 
 STATE = JR.ROOT / "data" / "job_worker_state.json"
