@@ -145,6 +145,19 @@ class JobWorkerTest(unittest.TestCase):
         self.assertEqual(J.get(job["id"])["status"], "done")
         self.assertIn("action_checkpoint_reused", [e["type"] for e in J.events(job["id"])])
 
+    def test_empty_custom_verify_cannot_complete(self):
+        job = J.create(
+            "空自定义验收不能完成", "输出报告",
+            action_type="agent_step",
+            action_payload={"goal": "完成任务", "step": "输出结果",
+                            "verify": {"unknown_rule": True}})
+        J.approve(job["id"])
+        with mock.patch.object(W.AIP, "complete",
+                               return_value=[{"output": "结果", "tokens": 5, "cost": 0}]):
+            out = W.run_once(dry_run=False, job_id=job["id"])
+        self.assertFalse(out["ok"])
+        self.assertNotEqual(J.get(job["id"])["status"], "done")
+
     def test_false_action_result_never_becomes_done_without_custom_verify(self):
         job = J.create(
             "空结果不能完成", "输出报告",

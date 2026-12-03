@@ -461,6 +461,11 @@ def run_once(dry_run=True, job_id=None):
         verify_spec = (job.get("action_payload") or {}).get("verify")
         if verify_spec:
             business_verification = VF.verify(verify_spec, out)
+            checks.append({
+                "check": "custom_verify",
+                "ok": business_verification.get("ok") is True,
+                "detail": "显式 verify 必须整体通过；空 checks 不得放行",
+            })
             checks.extend(business_verification.get("checks") or [])
         ver = {"ok": all(item.get("ok") is True for item in checks), "checks": checks}
         out = dict(out)
