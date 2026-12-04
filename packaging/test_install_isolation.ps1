@@ -92,22 +92,7 @@ function Assert-OneSimulationMode {
   if ($SimulateMissingDataDir) { $Count++ }
   if ($SimulateInvalidDataDir) { $Count++ }
   if ($SimulateUnavailableDataDir) { $Count++ }
-  if ($SimulateUnavailableDataDir) {
-  $BlockingFile = Join-Path $Root 'not-a-directory'
-  New-Item -ItemType File -Force -Path $BlockingFile | Out-Null
-  $env:PAI_DATA_DIR = Join-Path $BlockingFile 'child-data'
-  try {
-    $null = Assert-IsolatedDataDir $Root
-    throw 'Expected unavailable PAI_DATA_DIR preflight rejection did not occur.'
-  } catch {
-    if ($_.Exception.Message -eq 'Expected unavailable PAI_DATA_DIR preflight rejection did not occur.') { throw }
-    if ($_.Exception.Message -notlike '*non-directory path component*') { throw }
-    Write-Host 'PASS: unavailable PAI_DATA_DIR rejected before installer or backup invocation.'
-    exit 0
-  }
-}
-
-if ($SimulateReparsePointDataDir) { $Count++ }
+  if ($SimulateReparsePointDataDir) { $Count++ }
   if ($Count -gt 1) { throw 'Select only one simulation mode per invocation.' }
 }
 
@@ -146,6 +131,26 @@ if ($SimulateInvalidDataDir) {
     if ($_.Exception.Message -eq 'Expected out-of-root PAI_DATA_DIR preflight rejection did not occur.') { throw }
     if ($_.Exception.Message -notlike 'PAI_DATA_DIR must be a child*') { throw }
     Write-Host 'PASS: out-of-root PAI_DATA_DIR rejected before installer or backup invocation.'
+    exit 0
+  }
+}
+
+if ($SimulateUnavailableDataDir) {
+  $BlockingFile = Join-Path $Root 'not-a-directory'
+  if (-not (Test-Path -LiteralPath $BlockingFile)) {
+    New-Item -ItemType File -Path $BlockingFile | Out-Null
+  }
+  if (Test-Path -LiteralPath $BlockingFile -PathType Container) {
+    throw "Unavailable-path fixture is not a file: $BlockingFile"
+  }
+  $env:PAI_DATA_DIR = Join-Path $BlockingFile 'child-data'
+  try {
+    $null = Assert-IsolatedDataDir $Root
+    throw 'Expected unavailable PAI_DATA_DIR preflight rejection did not occur.'
+  } catch {
+    if ($_.Exception.Message -eq 'Expected unavailable PAI_DATA_DIR preflight rejection did not occur.') { throw }
+    if ($_.Exception.Message -notlike '*non-directory path component*') { throw }
+    Write-Host 'PASS: unavailable PAI_DATA_DIR rejected before installer or backup invocation.'
     exit 0
   }
 }
