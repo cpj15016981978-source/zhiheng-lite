@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 param(
   [string]$Target = (Join-Path $env:LOCALAPPDATA 'Programs\Zhiheng'),
   [switch]$NoShortcut
@@ -28,6 +28,8 @@ if ($Exists) {
     Log 'backup before upgrade'
     Push-Location $Target
     try {
+      # The child Python process inherits PAI_DATA_DIR from this PowerShell process.
+      # Leave it unset for normal users so pai.paths keeps its existing default data directory.
       $out = & $Py -c "from pai import backup; print(backup.create())" 2>&1
       Log ($out -join "`n")
       if ($LASTEXITCODE -ne 0) { throw "backup failed: $out" }
