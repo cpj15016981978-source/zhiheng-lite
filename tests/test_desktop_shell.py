@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -177,6 +178,10 @@ class DesktopShellStartupTest(unittest.TestCase):
 
             self.assertFalse(marker.exists())
             health.assert_not_called()
+
+    def test_process_liveness_probe_distinguishes_live_and_missing_pid(self):
+        self.assertTrue(desktop_shell._process_is_running(os.getpid()))
+        self.assertFalse(desktop_shell._process_is_running(2147483647))
 
     def test_server_is_stopped_if_native_window_creation_fails(self):
         shell = desktop_shell.Shell(port=18753, tray=False)
