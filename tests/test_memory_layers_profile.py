@@ -40,6 +40,24 @@ class MemoryLayersProfileIsolationTest(unittest.TestCase):
                 # Purging work must not touch the same text stored under side.
                 self.assertIn("sk-PROFILE-SECRET", ML.read("profile", profile="side"))
 
+    def test_explicit_database_override_keeps_prompt_and_purge_aligned(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            custom_db = root / "custom" / "selected.db"
+
+            with mock.patch.object(ML.PF, "db_path", return_value=root / "profile" / "memory.db"), \
+                    mock.patch.object(ML, "BASE", root / "no_legacy_brain"):
+                ML.remember("profile", "custom", "sk-CUSTOM-SECRET", db_path=custom_db)
+                self.assertIn("sk-CUSTOM-SECRET", ML.prompt_block(db_path=custom_db))
+
+                m = Memory(str(custom_db))
+                try:
+                    counts = m.purge(r"sk-CUSTOM-SECRET")
+                    self.assertEqual(counts["memory_layers"], 1)
+                finally:
+                    m.close()
+                self.assertNotIn("sk-CUSTOM-SECRET", ML.prompt_block(db_path=custom_db))
+
     def test_profile_switch_uses_current_profile_database(self):
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
