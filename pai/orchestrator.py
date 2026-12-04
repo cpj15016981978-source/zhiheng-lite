@@ -1164,7 +1164,7 @@ class Orchestrator:
             except Exception as e:  # noqa: BLE001
                 router_trace = {"error": "%s: %s" % (type(e).__name__, e)}
         try:
-            lb = "" if ephemeral else ML.prompt_block()
+            lb = "" if ephemeral else ML.prompt_block(db_path=self.mem.db_path)
             if lb:
                 memory_ctx = (memory_ctx + "\n\n" if memory_ctx else "") + lb
         except Exception:
