@@ -28,11 +28,15 @@ class LowSpecTest(unittest.TestCase):
 class MemoryLayersTest(unittest.TestCase):
     def setUp(self):
         self.td = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.p = mock.patch.multiple(ML, BASE=pathlib.Path(self.td.name),
-                                     DB=pathlib.Path(self.td.name) / "memory.db")
+        self.p = mock.patch.multiple(
+            ML, BASE=pathlib.Path(self.td.name))
         self.p.start()
+        self.db_patch = mock.patch.object(
+            ML.PF, "db_path", return_value=pathlib.Path(self.td.name) / "memory.db")
+        self.db_patch.start()
 
     def tearDown(self):
+        self.db_patch.stop()
         self.p.stop(); self.td.cleanup()
 
     def test_remember_and_prompt(self):
