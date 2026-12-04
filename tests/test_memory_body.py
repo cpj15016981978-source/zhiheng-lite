@@ -351,6 +351,10 @@ class PurgeCoverageTest(_TempDB):
             c.execute("INSERT INTO memory_notebook(session_id,updated_at,data) VALUES(?,?,?)",
                       ("s_%s" % col, "t", marker if col == "data" else "{}"))
         elif table == "memory_layers":
+            c.execute("""CREATE TABLE IF NOT EXISTS memory_layers(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, layer TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '', content TEXT NOT NULL,
+                created_at TEXT NOT NULL)""")
             c.execute("INSERT INTO memory_layers(layer,title,content,created_at) VALUES(?,?,?,?)",
                       ("profile", marker if col == "title" else "干净标题",
                        marker if col == "content" else "干净正文", "t"))
