@@ -20,6 +20,7 @@ import argparse
 import os
 import secrets
 import pathlib
+import subprocess
 import sys
 import threading
 import time
@@ -101,8 +102,7 @@ class Shell:
         self.use_tray = bool(tray)
         self.window = None
         self.icon = None
-        self.httpd = None
-        self.thread = None
+        self.server_process = None
         self._stopped = False
         self.attach = bool(attach)
         self.nonce = ""
@@ -123,14 +123,49 @@ class Shell:
         os.environ["PAI_UI_NONCE"] = self.nonce
         os.environ["PAI_NATIVE_CONFIRM"] = "1"
         os.environ["PAI_REQUIRE_NATIVE_CONFIRM"] = "1"
-        import webapp
-        db = pathlib.Path(os.environ.get("LOCALAPPDATA") or pathlib.Path.home()) / "Zhiheng" / "data" / "memory.db"
-        self.httpd, self.thread = webapp.start(port=self.port, db_path=str(db), quiet=True)
-        for _ in range(40):
+
+        # 通过 webapp.py 的正式入口启动子进程，而不是直接调用 webapp.start()。
+        # 这样桌面壳与 start.bat 共享同一套模型、网络策略、已保存 Provider、
+        # 长任务和后台服务装配流程。子进程独立于桌面壳，浏览器降级时也能常驻。
+        command = [
+            sys.executable, str(ROOT / "webapp.py"),
+            "--port", str(self.port), "--no-browser",
+        ]
+        creationflags = 0
+        if os.name == "nt":
+            creationflags = (getattr(subprocess, "DETACHED_PROCESS", 0)
+                             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+        self.server_process = subprocess.Popen(
+            command, cwd=str(ROOT), env=os.environ.copy(),
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, close_fds=True,
+            creationflags=creationflags,
+        )
+        for _ in range(60):
             if _healthy(self.port):
                 return True
+            code = self.server_process.poll()
+            if code is not None:
+                self._stop_server()
+                raise RuntimeError("本机服务启动失败（webapp.py 退出码 %s）" % code)
             time.sleep(0.25)
+        self._stop_server()
         raise RuntimeError("本机服务没有在端口 %d 起来" % self.port)
+
+    def _stop_server(self):
+        process = self.server_process
+        self.server_process = None
+        if process is None or process.poll() is not None:
+            return
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except Exception:
+            process.kill()
+            try:
+                process.wait(timeout=5)
+            except Exception:
+                pass
 
     def _apply_theme(self):
         if not self.window:
@@ -204,12 +239,7 @@ class Shell:
                     self.icon.stop()
                 except Exception:
                     pass
-            if self.httpd is not None and self.thread is not None:
-                try:
-                    import webapp
-                    webapp.stop(self.httpd, self.thread)
-                except Exception:
-                    pass
+            self._stop_server()
         return 0
 
 
