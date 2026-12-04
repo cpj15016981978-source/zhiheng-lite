@@ -18,6 +18,7 @@ CAPABILITY = {
     "switch_env": "PAI_MEMORY_LAYERS",
     "default_on": True,
     "stores_user_text": True,
+    "text_hosts_ref": "pai/memory.py:_TEXT_HOSTS",
     "network": False,
     "degrade": "库缺失=自动建表；读失败=跳过该层，不编内容",
     "approval": "ADR-046：本地既成记忆层，不新增开关",
