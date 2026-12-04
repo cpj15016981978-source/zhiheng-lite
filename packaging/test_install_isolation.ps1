@@ -38,12 +38,18 @@ function Assert-NoReparsePointChain([string]$Path, [string]$Label) {
   $Parts = @($Remainder -split '[\\/]' | Where-Object { -not [string]::IsNullOrEmpty($_) })
   foreach ($Part in $Parts) {
     $Current = Join-Path $Current $Part
-    if (-not (Test-Path -LiteralPath $Current)) {
-      # A missing trailing component is acceptable during preflight. Its existing
-      # ancestors have already been checked; it is checked again after creation.
-      break
+    try {
+      # Get-Item is intentional here: unlike Test-Path, it can return a dangling
+      # link object so its ReparsePoint attribute is still inspected.
+      $Item = Get-Item -LiteralPath $Current -Force -ErrorAction Stop
+    } catch {
+      if ($_.CategoryInfo.Category -eq [System.Management.Automation.ErrorCategory]::ObjectNotFound) {
+        # A missing trailing component is acceptable during preflight. Its
+        # existing ancestors have already been checked and are rechecked later.
+        break
+      }
+      throw
     }
-    $Item = Get-Item -LiteralPath $Current -Force
     if (($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
       throw "$Label contains a reparse point; refusing to continue: $Current"
     }
