@@ -62,11 +62,9 @@ class MemoryLayersProfileIsolationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
 
-            def db_path(profile=None):
-                name = profile or "work"
-                return root / name / "memory.db"
-
-            with mock.patch.object(ML.PF, "db_path", side_effect=db_path), \
+            # Exercise the real profile resolver: mocking db_path here would
+            # bypass its PAI_PROFILE environment lookup when profile=None.
+            with mock.patch.object(ML.PF, "BASE", root), \
                     mock.patch.object(ML, "BASE", root / "no_legacy_brain"), \
                     mock.patch.dict("os.environ", {"PAI_PROFILE": "work"}):
                 ML.remember("profile", "work", "work-only")
