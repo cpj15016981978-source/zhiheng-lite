@@ -75,7 +75,8 @@ class DesktopShellStartupTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             marker = pathlib.Path(tmp) / "fallback.json"
             marker.write_text(json.dumps({
-                "port": 18753, "instance": "stale-instance", "pid": 1234
+                "port": 18753, "instance": "stale-instance",
+                "control_token": "stale-control-token", "pid": 1234
             }), encoding="utf-8")
             with mock.patch.object(desktop_shell, "_fallback_state_path", return_value=marker), \
                  mock.patch.object(desktop_shell, "_process_is_running", return_value=True), \
