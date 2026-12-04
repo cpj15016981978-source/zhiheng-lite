@@ -40,6 +40,26 @@ class MemoryLayersProfileIsolationTest(unittest.TestCase):
                 # Purging work must not touch the same text stored under side.
                 self.assertIn("sk-PROFILE-SECRET", ML.read("profile", profile="side"))
 
+    def test_profile_switch_uses_current_profile_database(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+
+            def db_path(profile=None):
+                name = profile or "work"
+                return root / name / "memory.db"
+
+            with mock.patch.object(ML.PF, "db_path", side_effect=db_path), \
+                    mock.patch.object(ML, "BASE", root / "no_legacy_brain"), \
+                    mock.patch.dict("os.environ", {"PAI_PROFILE": "work"}):
+                ML.remember("profile", "work", "work-only")
+                self.assertIn("work-only", ML.read("profile"))
+                with mock.patch.dict("os.environ", {"PAI_PROFILE": "side"}):
+                    self.assertNotIn("work-only", ML.read("profile"))
+                    ML.remember("profile", "side", "side-only")
+                    self.assertIn("side-only", ML.read("profile"))
+                self.assertIn("work-only", ML.read("profile"))
+                self.assertNotIn("side-only", ML.read("profile"))
+
     def test_non_work_profile_does_not_import_global_legacy_markdown(self):
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
