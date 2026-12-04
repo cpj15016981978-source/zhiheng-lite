@@ -65,6 +65,21 @@ def _process_is_running(pid):
         pid = int(pid)
         if pid <= 0:
             return False
+        if os.name == "nt":
+            # Windows 的 os.kill(pid, 0) 并非 POSIX 式探测，不能用它检查存活。
+            import ctypes
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                # ERROR_INVALID_PARAMETER 表示 PID 不存在；拒绝访问时保守视为存活。
+                return ctypes.get_last_error() != 87
+            try:
+                exit_code = ctypes.c_ulong()
+                if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return True
+                return exit_code.value == 259  # STILL_ACTIVE
+            finally:
+                kernel32.CloseHandle(handle)
         os.kill(pid, 0)
         return True
     except PermissionError:
@@ -72,7 +87,7 @@ def _process_is_running(pid):
     except ProcessLookupError:
         return False
     except OSError as exc:
-        if exc.errno == errno.ESRCH or getattr(exc, "winerror", None) == 87:
+        if exc.errno == errno.ESRCH:
             return False
         # 无法判断进程状态时按“仍可能存活”处理，避免误删所有权记录。
         return True
