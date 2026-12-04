@@ -436,6 +436,11 @@ class PurgeCoverageTest(_TempDB):
                 self.assertNotIn(self.MARK, (h[k] or ""),
                                  "流水 %s.%s 仍含原文" % (h["op"], k))
 
+    def test_purge_without_memory_layers_table_is_safe(self):
+        # Older databases may not have loaded the optional layered-memory module yet.
+        n = self.m.purge(self.PAT)
+        self.assertEqual(n["memory_layers"], 0)
+
     def test_memory_layers_text_is_deleted_by_purge(self):
         self._seed("memory_layers", "content", self.MARK)
         n = self.m.purge(self.PAT)
