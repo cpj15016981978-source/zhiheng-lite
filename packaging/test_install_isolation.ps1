@@ -78,7 +78,7 @@ function Test-PathContains([string]$Parent, [string]$Child) {
   $ChildFull = Get-FullPath $Child
   if ($ChildFull.Equals($ParentFull, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
   $Prefix = $ParentFull
-  if (-not $Prefix.EndsWith([System.IO.Path]::DirectorySeparatorChar) -and -not $Prefix.EndsWith([System.IO.Path]::AltDirectorySeparatorChar)) {
+  if (-not $Prefix.EndsWith([string][System.IO.Path]::DirectorySeparatorChar) -and -not $Prefix.EndsWith([string][System.IO.Path]::AltDirectorySeparatorChar)) {
     $Prefix += [System.IO.Path]::DirectorySeparatorChar
   }
   return $ChildFull.StartsWith($Prefix, [System.StringComparison]::OrdinalIgnoreCase)
@@ -136,17 +136,22 @@ Assert-NoReparsePointChain $TempRoot 'System temporary directory'
 Assert-NoReparsePointChain $Root 'IsolationRoot'
 
 if ($SimulateRealDataOverlap) {
-  # Exercise the overlap guard lexically; do not create or access anything under real user data.
-  $Probe = Join-Path $RealDataPath 'isolation-overlap-probe'
-  try {
-    Assert-NoRealDataOverlap $Probe $RealDataPath 'PAI_DATA_DIR'
-    throw 'Expected real-data overlap preflight rejection did not occur.'
-  } catch {
-    if ($_.Exception.Message -eq 'Expected real-data overlap preflight rejection did not occur.') { throw }
-    if ($_.Exception.Message -notlike '*overlaps or is contained by the real user data directory*') { throw }
-    Write-Host 'PASS: real-data parent/child overlap rejected without accessing the real data directory.'
-    exit 0
+  # Exercise both containment directions lexically; do not access the real data directory.
+  $Probes = @(
+    (Join-Path $RealDataPath 'isolation-overlap-probe'),
+    (Split-Path -Parent $RealDataPath)
+  )
+  foreach ($Probe in $Probes) {
+    try {
+      Assert-NoRealDataOverlap $Probe $RealDataPath 'PAI_DATA_DIR'
+      throw 'Expected real-data overlap preflight rejection did not occur.'
+    } catch {
+      if ($_.Exception.Message -eq 'Expected real-data overlap preflight rejection did not occur.') { throw }
+      if ($_.Exception.Message -notlike '*overlaps or is contained by the real user data directory*') { throw }
+    }
   }
+  Write-Host 'PASS: real-data child and parent overlap rejected without accessing the real data directory.'
+  exit 0
 }
 
 if ($SimulateMissingDataDir) {
