@@ -7,6 +7,7 @@ param(
   [string]$DataDir,
   [switch]$SimulateMissingDataDir,
   [switch]$SimulateInvalidDataDir,
+  [switch]$SimulateUnavailableDataDir,
   [switch]$SimulateReparsePointDataDir
 )
 $ErrorActionPreference = 'Stop'
@@ -36,7 +37,8 @@ function Assert-NoReparsePointChain([string]$Path, [string]$Label) {
 
   $Remainder = $Full.Substring($PathRoot.Length)
   $Parts = @($Remainder -split '[\\/]' | Where-Object { -not [string]::IsNullOrEmpty($_) })
-  foreach ($Part in $Parts) {
+  for ($PartIndex = 0; $PartIndex -lt $Parts.Count; $PartIndex++) {
+    $Part = $Parts[$PartIndex]
     $Current = Join-Path $Current $Part
     try {
       # Get-Item is intentional here: unlike Test-Path, it can return a dangling
@@ -52,6 +54,9 @@ function Assert-NoReparsePointChain([string]$Path, [string]$Label) {
     }
     if (($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
       throw "$Label contains a reparse point; refusing to continue: $Current"
+    }
+    if ($PartIndex -lt ($Parts.Count - 1) -and -not $Item.PSIsContainer) {
+      throw "$Label has a non-directory path component: $Current"
     }
   }
 }
@@ -76,6 +81,9 @@ function Assert-IsolatedDataDir([string]$Root) {
   if ($Data.Equals($RealData, [System.StringComparison]::OrdinalIgnoreCase)) {
     throw 'PAI_DATA_DIR resolves to the real user data directory; refusing to continue.'
   }
+  if ((Test-Path -LiteralPath $Data) -and -not (Test-Path -LiteralPath $Data -PathType Container)) {
+    throw 'PAI_DATA_DIR exists but is not a directory.'
+  }
   return $Data
 }
 
@@ -83,7 +91,23 @@ function Assert-OneSimulationMode {
   $Count = 0
   if ($SimulateMissingDataDir) { $Count++ }
   if ($SimulateInvalidDataDir) { $Count++ }
-  if ($SimulateReparsePointDataDir) { $Count++ }
+  if ($SimulateUnavailableDataDir) { $Count++ }
+  if ($SimulateUnavailableDataDir) {
+  $BlockingFile = Join-Path $Root 'not-a-directory'
+  New-Item -ItemType File -Force -Path $BlockingFile | Out-Null
+  $env:PAI_DATA_DIR = Join-Path $BlockingFile 'child-data'
+  try {
+    $null = Assert-IsolatedDataDir $Root
+    throw 'Expected unavailable PAI_DATA_DIR preflight rejection did not occur.'
+  } catch {
+    if ($_.Exception.Message -eq 'Expected unavailable PAI_DATA_DIR preflight rejection did not occur.') { throw }
+    if ($_.Exception.Message -notlike '*non-directory path component*') { throw }
+    Write-Host 'PASS: unavailable PAI_DATA_DIR rejected before installer or backup invocation.'
+    exit 0
+  }
+}
+
+if ($SimulateReparsePointDataDir) { $Count++ }
   if ($Count -gt 1) { throw 'Select only one simulation mode per invocation.' }
 }
 
