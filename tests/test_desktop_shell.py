@@ -55,6 +55,7 @@ class DesktopShellStartupTest(unittest.TestCase):
                 "control_token": "owned-control-token", "pid": 1234
             }), encoding="utf-8")
             with mock.patch.object(desktop_shell, "_fallback_state_path", return_value=marker), \
+                 mock.patch.object(desktop_shell, "_process_is_running", return_value=True), \
                  mock.patch.object(desktop_shell, "_health_payload",
                                    return_value={"desktop_instance": "owned-instance"}), \
                  mock.patch.dict(sys.modules, {"webview": None}), \
@@ -77,6 +78,7 @@ class DesktopShellStartupTest(unittest.TestCase):
                 "port": 18753, "instance": "stale-instance", "pid": 1234
             }), encoding="utf-8")
             with mock.patch.object(desktop_shell, "_fallback_state_path", return_value=marker), \
+                 mock.patch.object(desktop_shell, "_process_is_running", return_value=True), \
                  mock.patch.object(desktop_shell, "_health_payload",
                                    return_value={"desktop_instance": "different-instance"}), \
                  mock.patch.object(desktop_shell, "_healthy",
@@ -109,9 +111,9 @@ class DesktopShellStartupTest(unittest.TestCase):
             response.status = 200
             response.__enter__.return_value = response
             with mock.patch.object(desktop_shell, "_fallback_state_path", return_value=marker), \
+                 mock.patch.object(desktop_shell, "_process_is_running", side_effect=[True, False]), \
                  mock.patch.object(desktop_shell, "_health_payload",
-                                   side_effect=[{"desktop_instance": "owned-instance"},
-                                                OSError("server stopped")]), \
+                                   return_value={"desktop_instance": "owned-instance"}), \
                  mock.patch.object(desktop_shell.urllib.request, "urlopen",
                                    return_value=response) as urlopen, \
                  mock.patch.object(desktop_shell.time, "sleep"):
