@@ -38,6 +38,8 @@ _TEXT_HOSTS = (
     ("world_event", ("summary",), "delete_row"),
     ("world_belief", ("value",), "delete_row"),
     ("agent_experiences", ("goal", "lesson"), "delete_row"),
+    # 四层记忆与当前 profile 的 M2 共用同一 memory.db；按 profile 路径隔离后可统一清除。
+    ("memory_layers", ("title", "content"), "delete_row"),
 )
 # 显式豁免：结构性列，不含用户叙述。守卫测试要求每一列都有归属。
 _EXEMPT_TEXT = {
@@ -114,6 +116,8 @@ _EXEMPT_TEXT = {
     ("world_contradiction", "detected_at"): "时间戳",
     ("world_contradiction", "resolution"): "解决说明，非用户原文",
     ("world_contradiction", "status"): "状态枚举",
+    ("memory_layers_meta", "key"): "系统键",
+    ("memory_layers_meta", "value"): "迁移状态标记",
 }
 
 # ---- 能力契约登记（ADR-036）。M2 是地基不是能力：没有开关、本来就常开，
@@ -568,7 +572,8 @@ class Memory:
                   "blanked_histories": 0, "blanked_reasons": 0,
                   "world_entity": 0, "world_relation": 0,
                   "world_event": 0, "world_belief": 0,
-                  "memory_item": 0, "memory_notebook": 0, "agent_experiences": 0}
+                  "memory_item": 0, "memory_notebook": 0, "agent_experiences": 0,
+                  "memory_layers": 0}
 
         # ---------- A：活内容，删行 ----------
         for table, cols, action in _TEXT_HOSTS:
