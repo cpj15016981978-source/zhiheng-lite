@@ -87,6 +87,7 @@ class DesktopShellStartupTest(unittest.TestCase):
                 self.assertTrue(shell.ensure_server(fallback=True))
 
             self.assertEqual(shell.port, 18754)
+            self.assertFalse(marker.exists())
             popen.assert_called_once()
             env = popen.call_args.kwargs["env"]
             self.assertEqual(env["PAI_NATIVE_CONFIRM"], "1")
@@ -120,6 +121,59 @@ class DesktopShellStartupTest(unittest.TestCase):
             self.assertTrue(request.full_url.endswith("/api/desktop/shutdown"))
             self.assertEqual(request.get_header("X-zhiheng-control"), "local-control-token")
             self.assertFalse(marker.exists())
+
+    def test_temporary_health_failure_preserves_fallback_ownership(self):
+        shell = desktop_shell.Shell(port=18753, tray=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = pathlib.Path(tmp) / "fallback.json"
+            marker.write_text(json.dumps({
+                "port": 18754, "instance": "owned-instance",
+                "control_token": "owned-control-token", "pid": 1234
+            }), encoding="utf-8")
+            with mock.patch.object(desktop_shell, "_fallback_state_path", return_value=marker), \
+                 mock.patch.object(desktop_shell, "_process_is_running", return_value=True), \
+                 mock.patch.object(desktop_shell, "_health_payload",
+                                   side_effect=OSError("temporary health-check failure")), \
+                 mock.patch.dict(sys.modules, {"webview": None}), \
+                 mock.patch.object(desktop_shell.subprocess, "Popen") as popen, \
+                 mock.patch.object(desktop_shell, "_open_external") as open_external:
+                self.assertEqual(shell.run(), 1)
+
+            self.assertTrue(marker.exists())
+            popen.assert_not_called()
+            open_external.assert_not_called()
+
+    def test_stop_keeps_ownership_when_health_check_temporarily_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = pathlib.Path(tmp) / "fallback.json"
+            marker.write_text(json.dumps({
+                "port": 18755, "instance": "owned-instance",
+                "control_token": "local-control-token", "pid": 2345
+            }), encoding="utf-8")
+            with mock.patch.object(desktop_shell, "_fallback_state_path", return_value=marker), \
+                 mock.patch.object(desktop_shell, "_process_is_running", return_value=True), \
+                 mock.patch.object(desktop_shell, "_health_payload",
+                                   side_effect=OSError("temporary health-check failure")), \
+                 mock.patch.object(desktop_shell.urllib.request, "urlopen") as urlopen:
+                self.assertFalse(desktop_shell.stop_fallback_server())
+
+            self.assertTrue(marker.exists())
+            urlopen.assert_not_called()
+
+    def test_exited_fallback_process_clears_ownership_without_health_probe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = pathlib.Path(tmp) / "fallback.json"
+            marker.write_text(json.dumps({
+                "port": 18755, "instance": "owned-instance",
+                "control_token": "local-control-token", "pid": 2345
+            }), encoding="utf-8")
+            with mock.patch.object(desktop_shell, "_fallback_state_path", return_value=marker), \
+                 mock.patch.object(desktop_shell, "_process_is_running", return_value=False), \
+                 mock.patch.object(desktop_shell, "_health_payload") as health:
+                self.assertFalse(desktop_shell.Shell(port=18753)._reuse_fallback_server())
+
+            self.assertFalse(marker.exists())
+            health.assert_not_called()
 
     def test_server_is_stopped_if_native_window_creation_fails(self):
         shell = desktop_shell.Shell(port=18753, tray=False)
