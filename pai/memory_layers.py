@@ -17,7 +17,7 @@ CAPABILITY = {
     "name": "四层记忆",
     "switch_env": "PAI_MEMORY_LAYERS",
     "default_on": True,
-    "stores_user_text": False,
+    "stores_user_text": True,
     "network": False,
     "degrade": "库缺失=自动建表；读失败=跳过该层，不编内容",
     "approval": "ADR-046：本地既成记忆层，不新增开关",
@@ -48,11 +48,14 @@ def _ensure(profile=None):
     try:
         n = c.execute("SELECT COUNT(*) FROM memory_layers").fetchone()[0]
         done = c.execute("SELECT value FROM memory_layers_meta WHERE key='migrated'").fetchone()
-        if n == 0 and not done and BASE.is_dir():
-            for p in BASE.glob("*.md"):
-                c.execute("INSERT INTO memory_layers(layer,title,content,created_at) VALUES(?,?,?,?)",
-                          (p.stem, "从 Markdown 迁移", p.read_text(encoding="utf-8", errors="replace"),
-                           datetime.datetime.now().strftime("%Y-%m-%d %H:%M")))
+        if n == 0 and not done:
+            # 旧 brain/*.md 是全局历史数据，只允许迁入 legacy/work；
+            # 其他 profile 不复制全局正文，避免首次启动时发生跨 profile 泄漏。
+            if PF.normalize(profile) == PF.LEGACY and BASE.is_dir():
+                for p in BASE.glob("*.md"):
+                    c.execute("INSERT INTO memory_layers(layer,title,content,created_at) VALUES(?,?,?,?)",
+                              (p.stem, "从 Markdown 迁移", p.read_text(encoding="utf-8", errors="replace"),
+                               datetime.datetime.now().strftime("%Y-%m-%d %H:%M")))
             c.execute("INSERT OR REPLACE INTO memory_layers_meta(key,value) VALUES('migrated','1')")
             c.commit()
     finally:
