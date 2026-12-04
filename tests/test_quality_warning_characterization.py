@@ -5,10 +5,14 @@ These tests intentionally describe the current behavior before any production
 fix is applied. Convert the SQLite assertion to require closed connections and
 the HTTP assertion to require a single response attempt in the repair phase.
 """
+import http.server
 import io
 import os
+import socket
 import sqlite3
+import sys
 import tempfile
+import threading
 import unittest
 from email.message import Message
 from unittest import mock
@@ -114,8 +118,8 @@ class _FailingWriter:
         raise self.error
 
 
-class TestHttpDisconnectCharacterization(unittest.TestCase):
-    def test_unknown_post_retries_with_500_after_response_write_disconnect(self):
+class TestHttpDisconnectHandling(unittest.TestCase):
+    def _handler(self, error):
         import webapp
 
         handler = object.__new__(webapp.Handler)
@@ -125,7 +129,7 @@ class TestHttpDisconnectCharacterization(unittest.TestCase):
         handler.headers = headers
         handler.path = "/api/diagnostic-unknown"
         handler.rfile = io.BytesIO(b"{}")
-        writer = _FailingWriter(ConnectionAbortedError("injected client disconnect"))
+        writer = _FailingWriter(error)
         handler.wfile = writer
         handler.close_connection = False
         statuses = []
@@ -133,15 +137,109 @@ class TestHttpDisconnectCharacterization(unittest.TestCase):
         handler.send_header = lambda *args, **kwargs: None
         handler.end_headers = lambda: None
         handler._body = lambda **kwargs: ({}, None, None)
+        return handler, writer, statuses
 
-        # The first _send(404) fails at wfile.write; do_POST catches it as a
-        # generic exception and attempts a second _send(500), which fails too.
-        with self.assertRaises(ConnectionAbortedError):
+    def test_disconnect_does_not_retry_with_500(self):
+        handler, writer, statuses = self._handler(
+            ConnectionAbortedError("injected client disconnect"))
+        handler.do_POST()
+        self.assertEqual([404], statuses)
+        self.assertEqual(1, writer.calls)
+        self.assertTrue(handler.close_connection)
+
+    def test_common_disconnect_exceptions_are_handled_at_write_boundary(self):
+        for error_type in (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            with self.subTest(error_type=error_type.__name__):
+                handler, writer, statuses = self._handler(error_type("client disconnected"))
+                handler.do_POST()
+                self.assertEqual([404], statuses)
+                self.assertEqual(1, writer.calls)
+                self.assertTrue(handler.close_connection)
+
+    def test_real_socket_disconnect_does_not_escape_handler(self):
+        import webapp
+
+        entered = threading.Event()
+        release = threading.Event()
+        response_finished = threading.Event()
+        response_attempts = []
+        handler_errors = []
+
+        class BlockingHandler(webapp.Handler):
+            def _body(self, **kwargs):
+                result = super()._body(**kwargs)
+                entered.set()
+                if not release.wait(5):
+                    raise RuntimeError("test did not release blocked request")
+                return result
+
+            def _send(self, code, body, ctype="application/json; charset=utf-8"):
+                response_attempts.append(code)
+                try:
+                    return super()._send(code, body, ctype)
+                finally:
+                    response_finished.set()
+
+        class RecordingServer(http.server.ThreadingHTTPServer):
+            daemon_threads = True
+
+            def handle_error(self, request, client_address):
+                handler_errors.append(sys.exc_info()[1])
+
+        server = RecordingServer(("127.0.0.1", 0), BlockingHandler)
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        client = None
+        server_thread.start()
+        try:
+            client = socket.create_connection(server.server_address, timeout=3)
+            client.sendall(
+                b"POST /api/diagnostic-unknown HTTP/1.1\r\n"
+                b"Host: 127.0.0.1\r\n"
+                b"Content-Length: 2\r\n"
+                b"Connection: close\r\n\r\n{}"
+            )
+            self.assertTrue(entered.wait(3), "server did not finish reading request body")
+            client.shutdown(socket.SHUT_RDWR)
+            client.close()
+            client = None
+            release.set()
+            self.assertTrue(response_finished.wait(3), "server did not attempt response")
+            self.assertEqual([404], response_attempts)
+            self.assertEqual([], handler_errors)
+        finally:
+            release.set()
+            if client is not None:
+                client.close()
+            server.shutdown()
+            server.server_close()
+            server_thread.join(3)
+
+    def test_business_error_still_returns_client_error_response(self):
+        import webapp
+
+        handler = object.__new__(webapp.Handler)
+        headers = Message()
+        headers["Host"] = "127.0.0.1"
+        headers["Content-Length"] = "2"
+        handler.headers = headers
+        handler.path = "/api/collaborator/task"
+        handler.rfile = io.BytesIO(b"{}")
+        handler.wfile = io.BytesIO()
+        handler.close_connection = False
+        statuses = []
+        handler.send_response = lambda status, message=None: statuses.append(status)
+        handler.send_header = lambda *args, **kwargs: None
+        handler.end_headers = lambda: None
+        handler._body = lambda **kwargs: ({"title": "diagnostic"}, None, None)
+        handler._blocked_host = lambda: False
+        handler._blocked_origin = lambda: False
+        handler._ui_gate = lambda: True
+
+        with mock.patch.object(webapp, "_collab", side_effect=ValueError("invalid task")):
             handler.do_POST()
 
-        self.assertEqual([404, 500], statuses)
-        self.assertEqual(2, writer.calls)
-
+        self.assertEqual([400], statuses)
+        self.assertIn("invalid task", handler.wfile.getvalue().decode("utf-8"))
 
 if __name__ == "__main__":
     unittest.main()
