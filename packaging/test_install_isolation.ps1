@@ -8,7 +8,8 @@ param(
   [switch]$SimulateMissingDataDir,
   [switch]$SimulateInvalidDataDir,
   [switch]$SimulateUnavailableDataDir,
-  [switch]$SimulateReparsePointDataDir
+  [switch]$SimulateReparsePointDataDir,
+  [switch]$SimulateRealDataOverlap
 )
 $ErrorActionPreference = 'Stop'
 
@@ -72,15 +73,36 @@ function Assert-ChildPath([string]$Path, [string]$Root, [string]$Label) {
   return $Full
 }
 
+function Test-PathContains([string]$Parent, [string]$Child) {
+  $ParentFull = Get-FullPath $Parent
+  $ChildFull = Get-FullPath $Child
+  if ($ChildFull.Equals($ParentFull, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+  $Prefix = $ParentFull
+  if (-not $Prefix.EndsWith([System.IO.Path]::DirectorySeparatorChar) -and -not $Prefix.EndsWith([System.IO.Path]::AltDirectorySeparatorChar)) {
+    $Prefix += [System.IO.Path]::DirectorySeparatorChar
+  }
+  return $ChildFull.StartsWith($Prefix, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Get-RealDataPath {
+  $LocalAppData = $env:LOCALAPPDATA
+  if ([string]::IsNullOrWhiteSpace($LocalAppData)) { $LocalAppData = Join-Path $HOME 'AppData\Local' }
+  return Get-FullPath (Join-Path $LocalAppData 'Zhiheng\data')
+}
+
+function Assert-NoRealDataOverlap([string]$Candidate, [string]$RealData, [string]$Label) {
+  if ((Test-PathContains $Candidate $RealData) -or (Test-PathContains $RealData $Candidate)) {
+    throw "$Label overlaps or is contained by the real user data directory; refusing to continue: $Candidate"
+  }
+}
+
 function Assert-IsolatedDataDir([string]$Root) {
   if ([string]::IsNullOrWhiteSpace($env:PAI_DATA_DIR)) {
     throw 'PAI_DATA_DIR must be set before launching the installer test.'
   }
   $Data = Assert-ChildPath $env:PAI_DATA_DIR $Root 'PAI_DATA_DIR'
-  $RealData = Get-FullPath (Join-Path $env:LOCALAPPDATA 'Zhiheng\data')
-  if ($Data.Equals($RealData, [System.StringComparison]::OrdinalIgnoreCase)) {
-    throw 'PAI_DATA_DIR resolves to the real user data directory; refusing to continue.'
-  }
+  $RealData = Get-RealDataPath
+  Assert-NoRealDataOverlap $Data $RealData 'PAI_DATA_DIR'
   if ((Test-Path -LiteralPath $Data) -and -not (Test-Path -LiteralPath $Data -PathType Container)) {
     throw 'PAI_DATA_DIR exists but is not a directory.'
   }
@@ -93,6 +115,7 @@ function Assert-OneSimulationMode {
   if ($SimulateInvalidDataDir) { $Count++ }
   if ($SimulateUnavailableDataDir) { $Count++ }
   if ($SimulateReparsePointDataDir) { $Count++ }
+  if ($SimulateRealDataOverlap) { $Count++ }
   if ($Count -gt 1) { throw 'Select only one simulation mode per invocation.' }
 }
 
@@ -106,8 +129,25 @@ if (-not $Root.StartsWith($TempPrefix, [System.StringComparison]::OrdinalIgnoreC
 if (-not (Test-Path -LiteralPath $Root -PathType Container)) {
   throw "IsolationRoot must already exist as a directory: $Root"
 }
+$RealDataPath = Get-RealDataPath
+Assert-NoRealDataOverlap $TempRoot $RealDataPath 'System temporary directory'
+Assert-NoRealDataOverlap $Root $RealDataPath 'IsolationRoot'
 Assert-NoReparsePointChain $TempRoot 'System temporary directory'
 Assert-NoReparsePointChain $Root 'IsolationRoot'
+
+if ($SimulateRealDataOverlap) {
+  # Exercise the overlap guard lexically; do not create or access anything under real user data.
+  $Probe = Join-Path $RealDataPath 'isolation-overlap-probe'
+  try {
+    Assert-NoRealDataOverlap $Probe $RealDataPath 'PAI_DATA_DIR'
+    throw 'Expected real-data overlap preflight rejection did not occur.'
+  } catch {
+    if ($_.Exception.Message -eq 'Expected real-data overlap preflight rejection did not occur.') { throw }
+    if ($_.Exception.Message -notlike '*overlaps or is contained by the real user data directory*') { throw }
+    Write-Host 'PASS: real-data parent/child overlap rejected without accessing the real data directory.'
+    exit 0
+  }
+}
 
 if ($SimulateMissingDataDir) {
   Remove-Item Env:PAI_DATA_DIR -ErrorAction SilentlyContinue
@@ -214,4 +254,4 @@ if ($NewBackups.Count -lt 1) { throw 'No new backup was created under the isolat
 foreach ($Backup in $NewBackups) {
   $null = Assert-ChildPath $Backup.FullName $DataDirFull 'Backup file'
 }
-Write-Host "PASS: child backup inherited PAI_DATA_DIR and wrote only under $DataDirFull"
+Write-Host "PASS: installer log records the isolated PAI_DATA_DIR and a new backup file was found there: $DataDirFull"
