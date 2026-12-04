@@ -2845,9 +2845,9 @@ def main(argv=None):
     os.environ.setdefault("PAI_A1_ACTIVITY", "on")
     ap = argparse.ArgumentParser(description="个人AI系统 · 本机图形界面（只绑 127.0.0.1）")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
-    ap.add_argument("--db", default=None, help="记忆库路径（默认 data/memory.db）")
+    ap.add_argument("--db", default=None, help="记忆库路径（默认用户数据目录 memory.db）")
     ap.add_argument("--allow-real-db", action="store_true",
-                    help="显式允许 --db 指向项目 data/ 下的真库")
+                    help="显式允许 --db 指向程序目录 data/ 下的旧版数据库")
     ap.add_argument("--live", action="store_true", help="先悄悄输入模型密钥再开界面")
     ap.add_argument("--no-browser", action="store_true", help="只起服务，不自动开浏览器")
     ap.add_argument("--profile", default=None,
@@ -2870,16 +2870,18 @@ def main(argv=None):
     if ns.profile:
         os.environ["PAI_PROFILE"] = PF.normalize(ns.profile)
     db = Path(ns.db) if ns.db else PF.db_path(ns.profile)
-    data_root = PATHS.DATA_DIR
+    # 用户数据目录（例如 %LOCALAPPDATA%\Zhiheng\data）就是正常运行库，
+    # 不应被“真实数据库”保护门禁拦截。门禁只保护随程序分发的旧版
+    # APP_ROOT/data，避免误把仓库/程序目录里的数据库当成用户库写入。
     legacy_data = PATHS.APP_ROOT / "data"
     try:
         dbr = db.resolve()
-        inside = any(r.resolve() == dbr or r.resolve() in dbr.parents
-                     for r in (data_root, legacy_data))
+        legacy_root = legacy_data.resolve()
+        inside_legacy_data = legacy_root == dbr or legacy_root in dbr.parents
     except OSError:
-        inside = False
-    if inside and not ns.allow_real_db:
-        print("拒绝启动：--db 指向用户/项目 data 下的库；确需真库请加 --allow-real-db")
+        inside_legacy_data = False
+    if inside_legacy_data and not ns.allow_real_db:
+        print("拒绝启动：--db 指向程序目录 data/ 下的旧版数据库；确需使用请加 --allow-real-db")
         return 2
     if ns.live:
         _enter_live_key()
