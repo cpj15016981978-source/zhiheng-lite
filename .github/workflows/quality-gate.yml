@@ -26,6 +26,8 @@ jobs:
           python -m pip install -r requirements-markitdown.txt
       - name: Run governance gates
         run: python tools/gates.py --tier contract
+      - name: Run quality warning characterization tests
+        run: python -m unittest discover -s tests -p "test_quality_warning_characterization.py" -v
       - name: Run backend regression (full)
         timeout-minutes: 20
         shell: pwsh
