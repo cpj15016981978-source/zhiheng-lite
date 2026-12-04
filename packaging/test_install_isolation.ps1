@@ -67,7 +67,8 @@ New-Item -ItemType Directory -Force -Path $DataDirFull | Out-Null
 $env:PAI_DATA_DIR = $DataDirFull
 $null = Assert-IsolatedDataDir $Root
 $StartedAt = Get-Date
-$PowerShellExe = Join-Path $PSHOME 'powershell.exe'
+$PowerShellCommand = Get-Command powershell.exe -ErrorAction Stop
+$PowerShellExe = $PowerShellCommand.Source
 & $PowerShellExe -NoProfile -ExecutionPolicy Bypass -File $InstallerFull -Target $TargetFull -NoShortcut
 if ($LASTEXITCODE -ne 0) { throw "Isolated installer process failed with exit code $LASTEXITCODE" }
 
