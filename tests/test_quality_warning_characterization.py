@@ -47,10 +47,11 @@ class _TrackedConnection:
 
 class TestWorkspaceConnectionLeakCharacterization(unittest.TestCase):
     def test_workspace_apis_leave_connections_open(self):
-        with tempfile.TemporaryDirectory() as td:
-            db = os.path.join(td, "workspaces.db")
+        temp = tempfile.TemporaryDirectory()
+        tracked = []
+        try:
+            db = os.path.join(temp.name, "workspaces.db")
             real_connect = sqlite3.connect
-            tracked = []
 
             def connect(*args, **kwargs):
                 item = _TrackedConnection(real_connect(*args, **kwargs))
@@ -71,6 +72,13 @@ class TestWorkspaceConnectionLeakCharacterization(unittest.TestCase):
             # change to assertTrue(...) when the lifecycle fix is introduced.
             self.assertTrue(all(not item.closed for item in tracked),
                             "The current implementation unexpectedly closed a tracked connection")
+        finally:
+            # Close explicitly after observing the leak so Windows can remove
+            # the temporary SQLite database; this cleanup must not mask the
+            # lifecycle behavior under test.
+            for item in tracked:
+                item.close()
+            temp.cleanup()
 
 
 class _FailingWriter:
