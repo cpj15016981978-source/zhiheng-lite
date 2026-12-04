@@ -46,7 +46,7 @@ class _TrackedConnection:
 
 
 class TestWorkspaceConnectionLeakCharacterization(unittest.TestCase):
-    def test_workspace_apis_leave_connections_open(self):
+    def test_workspace_apis_close_connections(self):
         temp = tempfile.TemporaryDirectory()
         tracked = []
         try:
@@ -67,11 +67,8 @@ class TestWorkspaceConnectionLeakCharacterization(unittest.TestCase):
                 W.set_status(workspace["id"], "waiting")
 
             self.assertGreaterEqual(len(tracked), 5)
-            # Characterization: current code exits transaction contexts but
-            # never invokes Connection.close(). This assertion is expected to
-            # change to assertTrue(...) when the lifecycle fix is introduced.
-            self.assertTrue(all(not item.closed for item in tracked),
-                            "The current implementation unexpectedly closed a tracked connection")
+            self.assertTrue(all(item.closed for item in tracked),
+                            "Every workspace API must close its SQLite connection")
         finally:
             # Close explicitly after observing the leak so Windows can remove
             # the temporary SQLite database; this cleanup must not mask the
@@ -80,6 +77,32 @@ class TestWorkspaceConnectionLeakCharacterization(unittest.TestCase):
                 item.close()
             temp.cleanup()
 
+
+    def test_connections_close_when_an_operation_raises(self):
+        temp = tempfile.TemporaryDirectory()
+        tracked = []
+        try:
+            db = os.path.join(temp.name, "workspaces.db")
+            real_connect = sqlite3.connect
+
+            def connect(*args, **kwargs):
+                item = _TrackedConnection(real_connect(*args, **kwargs))
+                tracked.append(item)
+                return item
+
+            with mock.patch.object(W, "DB", __import__("pathlib").Path(db)), \
+                    mock.patch.object(W.sqlite3, "connect", side_effect=connect):
+                workspace = W.create("exception-path")
+                tracked.clear()
+                with mock.patch.object(W, "_now", side_effect=RuntimeError("injected")):
+                    with self.assertRaisesRegex(RuntimeError, "injected"):
+                        W.set_status(workspace["id"], "waiting")
+                self.assertTrue(tracked)
+                self.assertTrue(all(item.closed for item in tracked))
+        finally:
+            for item in tracked:
+                item.close()
+            temp.cleanup()
 
 class _FailingWriter:
     def __init__(self, error):
