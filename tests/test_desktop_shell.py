@@ -188,7 +188,7 @@ class DesktopShellStartupTest(unittest.TestCase):
     def test_stop_server_uses_authorized_graceful_shutdown_before_terminate(self):
         shell = desktop_shell.Shell(port=18753, tray=False)
         process = mock.Mock()
-        process.poll.side_effect = [None, 0]
+        process.poll.side_effect = [None, 0, 0]
         process.wait.return_value = 0
         shell.server_process = process
         shell._fallback_instance = "desktop-instance"
@@ -211,7 +211,7 @@ class DesktopShellStartupTest(unittest.TestCase):
     def test_installer_launcher_uses_bundled_desktop_shell(self):
         root = pathlib.Path(__file__).resolve().parents[1]
         installer = (root / "packaging" / "install_zhiheng.ps1").read_text(encoding="utf-8")
-        self.assertIn("python\\\\pythonw.exe", installer)
+        self.assertIn("python\\pythonw.exe", installer)
         self.assertIn("desktop_shell.py", installer)
         self.assertNotIn("webapp.py --no-browser --db", installer)
 
