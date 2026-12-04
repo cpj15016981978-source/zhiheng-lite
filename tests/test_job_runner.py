@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """job_runner：挂起/恢复/TTL/事件溯源/外部文本隔离。"""
+import contextlib
 import os
 import pathlib
 import sqlite3
@@ -47,7 +48,7 @@ class JobRunnerTest(unittest.TestCase):
 
     def test_ttl_expires_without_reassigning(self):
         job = J.create("超时作业", ttl_hours=1)
-        with sqlite3.connect(self.db) as c:
+        with contextlib.closing(sqlite3.connect(self.db)) as c, c:
             c.execute("UPDATE jobs SET expires_at='2000-01-01T00:00:00+08:00' WHERE id=?", (job["id"],))
         self.assertEqual(J.expire(), 1)
         self.assertEqual(J.get(job["id"])["status"], "expired")
