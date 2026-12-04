@@ -2,23 +2,62 @@
 # Run only with a disposable package, target, and data directory under IsolationRoot.
 param(
   [Parameter(Mandatory=$true)][string]$IsolationRoot,
-  [Parameter(Mandatory=$true)][string]$InstallerPath,
-  [Parameter(Mandatory=$true)][string]$Target,
-  [Parameter(Mandatory=$true)][string]$DataDir,
-  [switch]$SimulateMissingDataDir
+  [string]$InstallerPath,
+  [string]$Target,
+  [string]$DataDir,
+  [switch]$SimulateMissingDataDir,
+  [switch]$SimulateInvalidDataDir,
+  [switch]$SimulateReparsePointDataDir
 )
 $ErrorActionPreference = 'Stop'
 
 function Get-FullPath([string]$Path) {
-  return [System.IO.Path]::GetFullPath($Path).TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)
+  if ([string]::IsNullOrWhiteSpace($Path)) { throw 'A path is required.' }
+  $Full = [System.IO.Path]::GetFullPath($Path)
+  $PathRoot = [System.IO.Path]::GetPathRoot($Full)
+  if ($Full.Length -gt $PathRoot.Length) {
+    $Full = $Full.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)
+  }
+  return $Full
+}
+
+function Assert-NoReparsePointChain([string]$Path, [string]$Label) {
+  $Full = Get-FullPath $Path
+  $PathRoot = [System.IO.Path]::GetPathRoot($Full)
+  if ([string]::IsNullOrWhiteSpace($PathRoot) -or -not (Test-Path -LiteralPath $PathRoot)) {
+    throw "$Label has no accessible filesystem root: $Full"
+  }
+
+  $Current = $PathRoot
+  $RootItem = Get-Item -LiteralPath $Current -Force
+  if (($RootItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+    throw "$Label traverses a reparse-point filesystem root: $Current"
+  }
+
+  $Remainder = $Full.Substring($PathRoot.Length)
+  $Parts = @($Remainder -split '[\\/]' | Where-Object { -not [string]::IsNullOrEmpty($_) })
+  foreach ($Part in $Parts) {
+    $Current = Join-Path $Current $Part
+    if (-not (Test-Path -LiteralPath $Current)) {
+      # A missing trailing component is acceptable during preflight. Its existing
+      # ancestors have already been checked; it is checked again after creation.
+      break
+    }
+    $Item = Get-Item -LiteralPath $Current -Force
+    if (($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+      throw "$Label contains a reparse point; refusing to continue: $Current"
+    }
+  }
 }
 
 function Assert-ChildPath([string]$Path, [string]$Root, [string]$Label) {
   $Full = Get-FullPath $Path
-  $Prefix = $Root + [System.IO.Path]::DirectorySeparatorChar
+  $RootFull = Get-FullPath $Root
+  $Prefix = $RootFull.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
   if (-not $Full.StartsWith($Prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
     throw "$Label must be a child of the isolated test root: $Full"
   }
+  Assert-NoReparsePointChain $Full $Label
   return $Full
 }
 
@@ -34,12 +73,26 @@ function Assert-IsolatedDataDir([string]$Root) {
   return $Data
 }
 
+function Assert-OneSimulationMode {
+  $Count = 0
+  if ($SimulateMissingDataDir) { $Count++ }
+  if ($SimulateInvalidDataDir) { $Count++ }
+  if ($SimulateReparsePointDataDir) { $Count++ }
+  if ($Count -gt 1) { throw 'Select only one simulation mode per invocation.' }
+}
+
+Assert-OneSimulationMode
 $TempRoot = Get-FullPath ([System.IO.Path]::GetTempPath())
 $Root = Get-FullPath $IsolationRoot
-$TempPrefix = $TempRoot + [System.IO.Path]::DirectorySeparatorChar
+$TempPrefix = $TempRoot.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
 if (-not $Root.StartsWith($TempPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
   throw "IsolationRoot must be inside the system temporary directory: $Root"
 }
+if (-not (Test-Path -LiteralPath $Root -PathType Container)) {
+  throw "IsolationRoot must already exist as a directory: $Root"
+}
+Assert-NoReparsePointChain $TempRoot 'System temporary directory'
+Assert-NoReparsePointChain $Root 'IsolationRoot'
 
 if ($SimulateMissingDataDir) {
   Remove-Item Env:PAI_DATA_DIR -ErrorAction SilentlyContinue
@@ -54,6 +107,45 @@ if ($SimulateMissingDataDir) {
   }
 }
 
+if ($SimulateInvalidDataDir) {
+  $env:PAI_DATA_DIR = Join-Path $TempRoot 'zhiheng-invalid-data-dir-outside-isolation-root'
+  try {
+    $null = Assert-IsolatedDataDir $Root
+    throw 'Expected out-of-root PAI_DATA_DIR preflight rejection did not occur.'
+  } catch {
+    if ($_.Exception.Message -eq 'Expected out-of-root PAI_DATA_DIR preflight rejection did not occur.') { throw }
+    if ($_.Exception.Message -notlike 'PAI_DATA_DIR must be a child*') { throw }
+    Write-Host 'PASS: out-of-root PAI_DATA_DIR rejected before installer or backup invocation.'
+    exit 0
+  }
+}
+
+if ($SimulateReparsePointDataDir) {
+  $SafeTarget = Join-Path $Root 'reparse-target'
+  $Junction = Join-Path $Root 'reparse-data-dir'
+  New-Item -ItemType Directory -Force -Path $SafeTarget | Out-Null
+  if (Test-Path -LiteralPath $Junction) { throw "Reparse-point test path already exists: $Junction" }
+  $MklinkCommand = 'mklink /J "' + $Junction + '" "' + $SafeTarget + '"'
+  $MklinkOutput = & $env:ComSpec /d /c $MklinkCommand
+  if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $Junction)) {
+    throw "Could not create the temporary junction fixture: $MklinkOutput"
+  }
+  $env:PAI_DATA_DIR = $Junction
+  try {
+    $null = Assert-IsolatedDataDir $Root
+    throw 'Expected reparse-point PAI_DATA_DIR preflight rejection did not occur.'
+  } catch {
+    if ($_.Exception.Message -eq 'Expected reparse-point PAI_DATA_DIR preflight rejection did not occur.') { throw }
+    if ($_.Exception.Message -notlike '*reparse point*') { throw }
+    Write-Host 'PASS: reparse-point PAI_DATA_DIR rejected before installer or backup invocation.'
+    exit 0
+  }
+}
+
+if ([string]::IsNullOrWhiteSpace($InstallerPath)) { throw 'InstallerPath is required for the installer-upgrade test.' }
+if ([string]::IsNullOrWhiteSpace($Target)) { throw 'Target is required for the installer-upgrade test.' }
+if ([string]::IsNullOrWhiteSpace($DataDir)) { throw 'DataDir is required for the installer-upgrade test.' }
+
 $InstallerFull = Assert-ChildPath $InstallerPath $Root 'InstallerPath'
 $TargetFull = Assert-ChildPath $Target $Root 'Target'
 $DataDirFull = Assert-ChildPath $DataDir $Root 'DataDir'
@@ -64,8 +156,11 @@ if (-not (Test-Path -LiteralPath (Join-Path $TargetFull 'python\python.exe') -Pa
 }
 
 New-Item -ItemType Directory -Force -Path $DataDirFull | Out-Null
+# Re-check the complete path after creation, including every existing ancestor.
+$DataDirFull = Assert-ChildPath $DataDirFull $Root 'DataDir'
 $env:PAI_DATA_DIR = $DataDirFull
 $null = Assert-IsolatedDataDir $Root
+
 $StartedAt = Get-Date
 $PowerShellCommand = Get-Command powershell.exe -ErrorAction Stop
 $PowerShellExe = $PowerShellCommand.Source
