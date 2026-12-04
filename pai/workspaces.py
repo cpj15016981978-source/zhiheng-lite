@@ -66,14 +66,14 @@ def create(title, owner="Boss"):
         raise ValueError("title 不能为空")
     wid = "w_" + uuid.uuid4().hex[:10]
     now = _now()
-    with _LOCK, _managed_conn() as c
+    with _LOCK, _managed_conn() as c:
         c.execute("INSERT INTO workspaces(id,title,status,owner,created_at,updated_at) VALUES(?,?,?,?,?,?)",
                   (wid, title[:120], "open", str(owner or "Boss")[:80], now, now))
     return get(wid)
 
 
 def list_workspaces(status=None):
-    with _LOCK, _managed_conn() as c
+    with _LOCK, _managed_conn() as c:
         if status:
             rows = c.execute("SELECT * FROM workspaces WHERE status=? ORDER BY updated_at DESC", (status,)).fetchall()
         else:
@@ -82,7 +82,7 @@ def list_workspaces(status=None):
 
 
 def get(wid):
-    with _LOCK, _managed_conn() as c
+    with _LOCK, _managed_conn() as c:
         w = c.execute("SELECT * FROM workspaces WHERE id=?", (str(wid),)).fetchone()
         if not w:
             return None
@@ -101,7 +101,7 @@ def add_item(wid, type, ref_id="", title="", body=""):
         raise ValueError("未知 item type：%s" % typ)
     iid = "i_" + uuid.uuid4().hex[:10]
     now = _now()
-    with _LOCK, _managed_conn() as c
+    with _LOCK, _managed_conn() as c:
         c.execute("INSERT INTO workspace_items(id,workspace_id,type,ref_id,title,body,created_at) VALUES(?,?,?,?,?,?,?)",
                   (iid, str(wid), typ, str(ref_id or "")[:80], str(title or "")[:200],
                    str(body or "")[:10000], now))
@@ -113,7 +113,7 @@ def set_status(wid, status):
     status = str(status or "")
     if status not in ("open", "waiting", "done", "archived"):
         raise ValueError("未知状态：%s" % status)
-    with _LOCK, _managed_conn() as c
+    with _LOCK, _managed_conn() as c:
         cur = c.execute("UPDATE workspaces SET status=?, updated_at=? WHERE id=?",
                         (status, _now(), str(wid)))
         if cur.rowcount == 0:
