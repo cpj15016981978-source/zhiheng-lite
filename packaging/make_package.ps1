@@ -29,7 +29,19 @@ $PyExe = Join-Path $Py 'python.exe'
 if ($LASTEXITCODE -ne 0) { throw "安装桌面运行依赖失败：$LASTEXITCODE" }
 & $PyExe -c "import webview, pystray, PIL"
 if ($LASTEXITCODE -ne 0) { throw "桌面运行依赖验证失败：$LASTEXITCODE" }
-Copy-Item (Join-Path $PSScriptRoot 'install_zhiheng.ps1') (Join-Path $Out 'install_zhiheng.ps1') -Force
+
+function Assert-Utf8Bom([string]$Path, [string]$Description) {
+  $Bytes = [System.IO.File]::ReadAllBytes($Path)
+  if ($Bytes.Length -lt 3 -or $Bytes[0] -ne 0xEF -or $Bytes[1] -ne 0xBB -or $Bytes[2] -ne 0xBF) {
+    throw "$Description 缺少 UTF-8 BOM：$Path"
+  }
+}
+
+$InstallerSource = Join-Path $PSScriptRoot 'install_zhiheng.ps1'
+$InstallerPackage = Join-Path $Out 'install_zhiheng.ps1'
+Assert-Utf8Bom $InstallerSource '安装器源文件'
+Copy-Item $InstallerSource $InstallerPackage -Force
+Assert-Utf8Bom $InstallerPackage '安装包内安装器'
 Copy-Item (Join-Path $PSScriptRoot 'uninstall_zhiheng.ps1') (Join-Path $Out 'uninstall_zhiheng.ps1') -Force
 @'
 @echo off
@@ -38,4 +50,4 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0install_zhiheng.ps
 pause
 '@ | Set-Content -Path (Join-Path $Out 'install.bat') -Encoding ascii
 Write-Host "安装包已生成：$Out"
-Write-Host "双击：$Out\install.bat"
+Write-Host "启动：$Out\install.bat"
