@@ -306,16 +306,12 @@ class Shell:
         os.environ["PAI_UI_NONCE"] = self.nonce
         os.environ["PAI_NATIVE_CONFIRM"] = "1"
         os.environ["PAI_REQUIRE_NATIVE_CONFIRM"] = "1"
-        if fallback:
-            self._fallback_instance = secrets.token_urlsafe(24)
-            self._fallback_control_token = secrets.token_urlsafe(32)
-            os.environ["PAI_DESKTOP_INSTANCE"] = self._fallback_instance
-            os.environ["PAI_DESKTOP_CONTROL_TOKEN"] = self._fallback_control_token
-        else:
-            self._fallback_instance = ""
-            self._fallback_control_token = ""
-            os.environ.pop("PAI_DESKTOP_INSTANCE", None)
-            os.environ.pop("PAI_DESKTOP_CONTROL_TOKEN", None)
+        # 所有由桌面壳启动的服务都带独立身份与关闭令牌；只有浏览器
+        # 降级模式才把所有权记录持久化，以便桌面壳退出后复用。
+        self._fallback_instance = secrets.token_urlsafe(24)
+        self._fallback_control_token = secrets.token_urlsafe(32)
+        os.environ["PAI_DESKTOP_INSTANCE"] = self._fallback_instance
+        os.environ["PAI_DESKTOP_CONTROL_TOKEN"] = self._fallback_control_token
 
         # 通过 webapp.py 的正式入口启动子进程，而不是直接调用 webapp.start()。
         # 这样桌面壳与 start.bat 共享同一套模型、网络策略、已保存 Provider、
@@ -352,23 +348,41 @@ class Shell:
     def _stop_server(self):
         process = self.server_process
         self.server_process = None
-        if process is None or process.poll() is not None:
-            if self._fallback_instance:
-                _clear_fallback_state(self._fallback_instance)
-                self._fallback_instance = ""
-                self._fallback_control_token = ""
+        if process is None:
             return
-        process.terminate()
-        try:
-            process.wait(timeout=5)
-        except Exception:
-            process.kill()
+
+        # 优先走 webapp 的授权关闭接口，让服务线程执行 finally 清理数据库、
+        # 任务库和 HTTP 资源。TerminateProcess 只作为超时/异常时的最后兜底。
+        if process.poll() is None and self._fallback_control_token:
+            request = urllib.request.Request(
+                "http://%s:%d/api/desktop/shutdown" % (HOST, self.port),
+                data=b"{}",
+                headers={"Content-Type": "application/json",
+                         "X-Zhiheng-Control": self._fallback_control_token},
+                method="POST",
+            )
             try:
-                process.wait(timeout=5)
+                with urllib.request.urlopen(request, timeout=3) as response:
+                    if response.status == 200:
+                        process.wait(timeout=5)
             except Exception:
                 pass
-        if self._fallback_instance:
-            _clear_fallback_state(self._fallback_instance)
+
+        if process.poll() is None:
+            try:
+                process.terminate()
+                process.wait(timeout=5)
+            except Exception:
+                try:
+                    process.kill()
+                    process.wait(timeout=5)
+                except Exception:
+                    pass
+
+        # 只有确认子进程退出后才删除其所有权记录；无法确认时保留记录。
+        if process.poll() is not None:
+            if self._fallback_instance:
+                _clear_fallback_state(self._fallback_instance)
             self._fallback_instance = ""
             self._fallback_control_token = ""
 

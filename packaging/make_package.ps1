@@ -21,6 +21,14 @@ if (-not (Test-Path (Join-Path $Py 'python.exe'))) {
   robocopy $PythonSrc $Py /E /NFL /NDL /NJH /NJS /NP | Out-Null
   if ($LASTEXITCODE -ge 8) { throw "复制 Python 失败：$LASTEXITCODE" }
 }
+
+# 桌面启动器使用独立打包的 Python；在最终运行时目录安装并验证 UI 依赖，
+# 不依赖开发机当前环境或 requirements.txt 的间接传递安装状态。
+$PyExe = Join-Path $Py 'python.exe'
+& $PyExe -m pip install --disable-pip-version-check "pywebview>=5.4,<7" "pystray>=0.19.5,<1" "Pillow>=10,<13"
+if ($LASTEXITCODE -ne 0) { throw "安装桌面运行依赖失败：$LASTEXITCODE" }
+& $PyExe -c "import webview, pystray, PIL"
+if ($LASTEXITCODE -ne 0) { throw "桌面运行依赖验证失败：$LASTEXITCODE" }
 Copy-Item (Join-Path $PSScriptRoot 'install_zhiheng.ps1') (Join-Path $Out 'install_zhiheng.ps1') -Force
 Copy-Item (Join-Path $PSScriptRoot 'uninstall_zhiheng.ps1') (Join-Path $Out 'uninstall_zhiheng.ps1') -Force
 @'

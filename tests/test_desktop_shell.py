@@ -28,6 +28,8 @@ class DesktopShellStartupTest(unittest.TestCase):
         self.assertEqual(env["PAI_UI_NONCE"], shell.nonce)
         self.assertEqual(env["PAI_NATIVE_CONFIRM"], "1")
         self.assertEqual(env["PAI_REQUIRE_NATIVE_CONFIRM"], "1")
+        self.assertTrue(env["PAI_DESKTOP_INSTANCE"])
+        self.assertTrue(env["PAI_DESKTOP_CONTROL_TOKEN"])
         self.assertIs(shell.server_process, process)
 
     def test_missing_pywebview_opens_browser_and_keeps_server_alive(self):
@@ -182,6 +184,44 @@ class DesktopShellStartupTest(unittest.TestCase):
     def test_process_liveness_probe_distinguishes_live_and_missing_pid(self):
         self.assertTrue(desktop_shell._process_is_running(os.getpid()))
         self.assertFalse(desktop_shell._process_is_running(2147483647))
+
+    def test_stop_server_uses_authorized_graceful_shutdown_before_terminate(self):
+        shell = desktop_shell.Shell(port=18753, tray=False)
+        process = mock.Mock()
+        process.poll.side_effect = [None, 0]
+        process.wait.return_value = 0
+        shell.server_process = process
+        shell._fallback_instance = "desktop-instance"
+        shell._fallback_control_token = "desktop-control-token"
+        response = mock.MagicMock()
+        response.status = 200
+        response.__enter__.return_value = response
+        with mock.patch.object(desktop_shell.urllib.request, "urlopen",
+                               return_value=response) as urlopen, \\
+             mock.patch.object(desktop_shell, "_clear_fallback_state") as clear:
+            shell._stop_server()
+
+        request = urlopen.call_args.args[0]
+        self.assertTrue(request.full_url.endswith("/api/desktop/shutdown"))
+        self.assertEqual(request.get_header("X-zhiheng-control"),
+                         "desktop-control-token")
+        process.terminate.assert_not_called()
+        clear.assert_called_once_with("desktop-instance")
+
+    def test_installer_launcher_uses_bundled_desktop_shell(self):
+        root = pathlib.Path(__file__).resolve().parents[1]
+        installer = (root / "packaging" / "install_zhiheng.ps1").read_text(encoding="utf-8")
+        self.assertIn("python\\\\pythonw.exe", installer)
+        self.assertIn("desktop_shell.py", installer)
+        self.assertNotIn("webapp.py --no-browser --db", installer)
+
+    def test_package_builder_installs_and_verifies_desktop_dependencies(self):
+        root = pathlib.Path(__file__).resolve().parents[1]
+        builder = (root / "packaging" / "make_package.ps1").read_text(encoding="utf-8")
+        self.assertIn("pywebview>=5.4,<7", builder)
+        self.assertIn("pystray>=0.19.5,<1", builder)
+        self.assertIn("Pillow>=10,<13", builder)
+        self.assertIn("import webview, pystray, PIL", builder)
 
     def test_server_is_stopped_if_native_window_creation_fails(self):
         shell = desktop_shell.Shell(port=18753, tray=False)
