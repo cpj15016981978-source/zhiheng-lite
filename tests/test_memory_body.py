@@ -350,12 +350,22 @@ class PurgeCoverageTest(_TempDB):
         elif table == "memory_notebook":
             c.execute("INSERT INTO memory_notebook(session_id,updated_at,data) VALUES(?,?,?)",
                       ("s_%s" % col, "t", marker if col == "data" else "{}"))
+        elif table == "memory_layers":
+            c.execute("INSERT INTO memory_layers(layer,title,content,created_at) VALUES(?,?,?,?)",
+                      ("profile", marker if col == "title" else "干净标题",
+                       marker if col == "content" else "干净正文", "t"))
         else:
             raise AssertionError("未支持的种子表：%s" % table)
         c.commit()
 
     def test_every_text_column_has_a_home(self):
         """守卫：全库每个 TEXT 列都必须在 _TEXT_HOSTS 或 _EXEMPT_TEXT 里。"""
+        self.m.conn.execute("""CREATE TABLE memory_layers(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, layer TEXT NOT NULL,
+            title TEXT NOT NULL DEFAULT '', content TEXT NOT NULL,
+            created_at TEXT NOT NULL)""")
+        self.m.conn.execute("""CREATE TABLE memory_layers_meta(
+            key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
         missing = []
         tables = [r[0] for r in self.m.conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
@@ -425,6 +435,20 @@ class PurgeCoverageTest(_TempDB):
                 self.assertNotIn(self.MARK, (h[k] or ""),
                                  "流水 %s.%s 仍含原文" % (h["op"], k))
 
+    def test_purge_without_memory_layers_table_is_safe(self):
+        # 旧版数据库尚未加载四层记忆模块时，清除不能因缺表而失败。
+        n = self.m.purge(self.PAT)
+        self.assertEqual(n["memory_layers"], 0)
+
+    def test_memory_layers_text_is_deleted_by_purge(self):
+        for col in ("title", "content"):
+            with self.subTest(column=col):
+                self._seed("memory_layers", col, self.MARK)
+                n = self.m.purge(self.PAT)
+                self.assertEqual(n["memory_layers"], 1)
+                self.assertEqual(self.m.conn.execute(
+                    "SELECT COUNT(*) FROM memory_layers").fetchone()[0], 0)
+
     def test_return_dict_only_adds_keys(self):
         n = self.m.purge(self.PAT)
         self.assertEqual(set(n), {"episodes", "facts", "outbox", "triggers",
@@ -433,7 +457,7 @@ class PurgeCoverageTest(_TempDB):
                                   "world_entity", "world_relation",
                                   "world_event", "world_belief",
                                   "memory_item", "memory_notebook", "agent_experiences",
-                                  "doc_index"})
+                                  "memory_layers", "doc_index"})
 
 
 
