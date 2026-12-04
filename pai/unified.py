@@ -320,7 +320,7 @@ def _misc(text, mem=None):
                     errors.append("%s：不在允许目录" % target); continue
                 if p.is_dir():
                     for f in p.rglob("*"):
-                        if f.is_file() and f.suffix.lower() in (".txt", ".md", ".pdf", ".docx", ".xlsx", ".xlsm", ".pptx", ".csv", ".json", ".log"):
+                        if f.is_file() and f.suffix.lower() in (".txt", ".md", ".pdf", ".docx", ".xlsx", ".xlsm", ".pptx", ".csv", ".json", ".log", ".html", ".htm", ".epub"):
                             files.append(f)
                             if len(files) >= 200: break
                 elif p.is_file():
@@ -331,7 +331,8 @@ def _misc(text, mem=None):
                 errors.append("%s：%s" % (target, e))
         for f in files:
             try:
-                out = DI.index(PF.current(), f.name, FE.extract(f.name, f.read_bytes()))
+                data = f.read_bytes()
+                out = DI.index(PF.current(), f.name, FE.extract(f.name, data))
                 if out.get("skipped"): skipped += 1
                 else: ok += 1
             except Exception as e:

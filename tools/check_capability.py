@@ -77,6 +77,13 @@ PENDING = {
 }
 
 
+# 内部适配器：实现细节，不是用户能力，也不占用“待登记能力”欠账名额。
+# 必须明确列名并说明调用边界；若未来成为独立用户能力，应从这里移出并登记 CAPABILITY。
+INTERNAL_ADAPTERS = {
+    "markitdown_adapter.py": "内部文档转换实现；仅由 file_extract 按 EPUB/HTML 扩展名调用，不独立暴露用户入口或开关",
+    "ocrmypdf_adapter.py": "显式本地 OCR 扩展实现；不自动接入核心解析流程，不独立暴露用户入口或开关",
+}
+
 _ADR_HEAD_RE = re.compile(r"(?m)^\s*(ADR-\d{3})\s*(?=[\[:：（(])")
 
 
@@ -239,7 +246,7 @@ def _check_one(name, fields, problems, adrs=None):
     return out
 
 
-def scan(pai_dir=None, pending=None, adrs="auto"):
+def scan(pai_dir=None, pending=None, adrs="auto", internal_adapters=None):
     """走查一个模块目录。返回 (已登记名单, 欠账名单, 违规清单)。
 
     欠账名单是【关于被扫的那个目录】的说法，所以跟着目录一起传：检查真实脊柱用
@@ -249,6 +256,9 @@ def scan(pai_dir=None, pending=None, adrs="auto"):
     """
     pai_dir = pai_dir or PAI_DIR
     pending = PENDING if pending is None else pending
+    internal_adapters = (INTERNAL_ADAPTERS if internal_adapters is None and
+                         os.path.abspath(pai_dir) == os.path.abspath(PAI_DIR)
+                         else (internal_adapters or {}))
     adrs = _adr_index() if adrs == "auto" else adrs
     files = sorted(f for f in os.listdir(pai_dir) if f.endswith(".py"))
     registered, violations, seen = {}, [], set()
@@ -271,10 +281,18 @@ def scan(pai_dir=None, pending=None, adrs="auto"):
                 violations.append("%s: 欠账名单里必须有理由，不能空挂" % fname)
             seen.add(fname)
             continue
-        violations.append("%s: 既没登记 CAPABILITY，也不在欠账名单里" % fname)
+        if fname in internal_adapters:
+            if not str(internal_adapters[fname]).strip():
+                violations.append("%s: 内部适配器名单里必须写明边界" % fname)
+            seen.add(fname)
+            continue
+        violations.append("%s: 既没登记 CAPABILITY，也不在欠账名单或内部适配器名单里" % fname)
     for fname in pending:
         if fname not in seen:
             violations.append("欠账名单过期：%s 已不在目录里，条目要删掉" % fname)
+    for fname in internal_adapters:
+        if fname not in seen:
+            violations.append("内部适配器名单过期：%s 已不在目录里，条目要删掉" % fname)
     return registered, {f: pending[f] for f in files
                         if f in pending and f not in registered}, violations
 

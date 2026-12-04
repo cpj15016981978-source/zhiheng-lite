@@ -350,12 +350,26 @@ class PurgeCoverageTest(_TempDB):
         elif table == "memory_notebook":
             c.execute("INSERT INTO memory_notebook(session_id,updated_at,data) VALUES(?,?,?)",
                       ("s_%s" % col, "t", marker if col == "data" else "{}"))
+        elif table == "memory_layers":
+            c.execute("""CREATE TABLE IF NOT EXISTS memory_layers(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, layer TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '', content TEXT NOT NULL,
+                created_at TEXT NOT NULL)""")
+            c.execute("INSERT INTO memory_layers(layer,title,content,created_at) VALUES(?,?,?,?)",
+                      ("profile", marker if col == "title" else "干净标题",
+                       marker if col == "content" else "干净正文", "t"))
         else:
             raise AssertionError("未支持的种子表：%s" % table)
         c.commit()
 
     def test_every_text_column_has_a_home(self):
         """守卫：全库每个 TEXT 列都必须在 _TEXT_HOSTS 或 _EXEMPT_TEXT 里。"""
+        self.m.conn.execute("""CREATE TABLE memory_layers(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, layer TEXT NOT NULL,
+            title TEXT NOT NULL DEFAULT '', content TEXT NOT NULL,
+            created_at TEXT NOT NULL)""")
+        self.m.conn.execute("""CREATE TABLE memory_layers_meta(
+            key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
         missing = []
         tables = [r[0] for r in self.m.conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
@@ -425,6 +439,20 @@ class PurgeCoverageTest(_TempDB):
                 self.assertNotIn(self.MARK, (h[k] or ""),
                                  "流水 %s.%s 仍含原文" % (h["op"], k))
 
+    def test_purge_without_memory_layers_table_is_safe(self):
+        # 旧版数据库尚未加载四层记忆模块时，清除不能因缺表而失败。
+        n = self.m.purge(self.PAT)
+        self.assertEqual(n["memory_layers"], 0)
+
+    def test_memory_layers_text_is_deleted_by_purge(self):
+        for col in ("title", "content"):
+            with self.subTest(column=col):
+                self._seed("memory_layers", col, self.MARK)
+                n = self.m.purge(self.PAT)
+                self.assertEqual(n["memory_layers"], 1)
+                self.assertEqual(self.m.conn.execute(
+                    "SELECT COUNT(*) FROM memory_layers").fetchone()[0], 0)
+
     def test_return_dict_only_adds_keys(self):
         n = self.m.purge(self.PAT)
         self.assertEqual(set(n), {"episodes", "facts", "outbox", "triggers",
@@ -432,7 +460,46 @@ class PurgeCoverageTest(_TempDB):
                                   "blanked_histories", "blanked_reasons",
                                   "world_entity", "world_relation",
                                   "world_event", "world_belief",
-                                  "memory_item", "memory_notebook", "agent_experiences"})
+                                  "memory_item", "memory_notebook", "agent_experiences",
+                                  "memory_layers", "doc_index"})
+
+
+
+
+class TestDocumentIndexPurge(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.old_doc_db = os.environ.get("PAI_DOC_DB")
+        os.environ["PAI_DOC_DB"] = os.path.join(self.tmp.name, "documents.db")
+        self.m = Memory(os.path.join(self.tmp.name, "memory.db"))
+        self.addCleanup(self.m.close)
+
+    def tearDown(self):
+        if self.old_doc_db is None:
+            os.environ.pop("PAI_DOC_DB", None)
+        else:
+            os.environ["PAI_DOC_DB"] = self.old_doc_db
+
+    def test_purge_does_not_create_document_db_when_absent(self):
+        from pai import doc_index as DI
+        path = Path(os.environ["PAI_DOC_DB"])
+        self.assertFalse(path.exists())
+        counts = self.m.purge(r"sk-UNIT-[0-9a-f]+")
+        self.assertEqual(counts["doc_index"], 0)
+        self.assertFalse(path.exists())
+
+    def test_purge_removes_matching_document_text_and_fts(self):
+        from pai import doc_index as DI
+        hit = DI.index("profile-a", "secrets.md", "客户密钥 sk-UNIT-7f3a 不应保留")
+        keep = DI.index("profile-b", "notes.md", "普通会议记录")
+        counts = self.m.purge(r"sk-UNIT-[0-9a-f]+")
+        self.assertEqual(counts["doc_index"], 1)
+        self.assertEqual(DI.list_docs("profile-a"), [])
+        self.assertEqual(DI.search_all("profile-a", "客户密钥"), [])
+        self.assertEqual(len(DI.list_docs("profile-b")), 1)
+        self.assertEqual(DI.list_docs("profile-b")[0]["id"], keep["doc_id"])
+
 
 
 if __name__ == "__main__":
