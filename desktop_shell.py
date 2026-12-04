@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -59,6 +60,26 @@ def _fallback_state_path():
     return pathlib.Path(tempfile.gettempdir()) / ("zhiheng-desktop-fallback-%s.json" % suffix)
 
 
+def _process_is_running(pid):
+    try:
+        pid = int(pid)
+        if pid <= 0:
+            return False
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except ProcessLookupError:
+        return False
+    except OSError as exc:
+        if exc.errno == errno.ESRCH or getattr(exc, "winerror", None) == 87:
+            return False
+        # 无法判断进程状态时按“仍可能存活”处理，避免误删所有权记录。
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
 def _write_fallback_state(port, instance, control_token, pid):
     path = _fallback_state_path()
     payload = {"port": int(port), "instance": str(instance),
@@ -76,16 +97,32 @@ def stop_fallback_server():
         port = int(state["port"])
         instance = str(state["instance"])
         token = str(state["control_token"])
-        if not instance or not token:
+        pid = int(state["pid"])
+        if not instance or not token or pid <= 0:
             raise ValueError("invalid fallback state")
-        if _health_payload(port).get("desktop_instance") != instance:
-            raise ValueError("fallback instance mismatch")
-    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+    except FileNotFoundError:
+        return False
+    except (json.JSONDecodeError, ValueError, TypeError, KeyError):
         try:
             path.unlink()
         except OSError:
             pass
         return False
+    except OSError:
+        return False
+
+    if not _process_is_running(pid):
+        _clear_fallback_state(instance)
+        return False
+    try:
+        health = _health_payload(port)
+    except Exception:
+        # 健康检查暂时不可用不能证明服务已退出，必须保留所有权记录。
+        return False
+    if health.get("desktop_instance") != instance:
+        _clear_fallback_state(instance)
+        return False
+
     request = urllib.request.Request(
         "http://%s:%d/api/desktop/shutdown" % (HOST, port),
         data=b"{}",
@@ -99,9 +136,16 @@ def stop_fallback_server():
     except Exception:
         return False
     for _ in range(20):
+        if not _process_is_running(pid):
+            _clear_fallback_state(instance)
+            return True
         try:
-            _health_payload(port)
+            health = _health_payload(port)
         except Exception:
+            # 关闭过程中的短暂探测失败不是退出证明。
+            time.sleep(0.25)
+            continue
+        if health.get("desktop_instance") != instance:
             _clear_fallback_state(instance)
             return True
         time.sleep(0.25)
@@ -192,17 +236,33 @@ class Shell:
             port = int(state["port"])
             instance = str(state["instance"])
             control_token = str(state["control_token"])
-            if not instance or not control_token:
+            pid = int(state["pid"])
+            if not instance or not control_token or pid <= 0:
                 raise ValueError("missing fallback identity")
-            health = _health_payload(port)
-            if health.get("desktop_instance") != instance:
-                raise ValueError("fallback instance mismatch")
-        except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        except FileNotFoundError:
+            return False
+        except (json.JSONDecodeError, ValueError, TypeError, KeyError):
             try:
                 path.unlink()
             except OSError:
                 pass
             return False
+        except OSError:
+            # 状态文件暂时不可读时不清理，也不启动第二个服务覆盖记录。
+            return None
+
+        if not _process_is_running(pid):
+            _clear_fallback_state(instance)
+            return False
+        try:
+            health = _health_payload(port)
+        except Exception:
+            # 暂时健康检查失败不能证明身份不匹配或进程退出。
+            return None
+        if health.get("desktop_instance") != instance:
+            _clear_fallback_state(instance)
+            return False
+
         self.port = port
         self._fallback_instance = instance
         self._fallback_control_token = control_token
@@ -340,7 +400,11 @@ class Shell:
         try:
             import webview
         except Exception:
-            if not self._reuse_fallback_server():
+            reuse = self._reuse_fallback_server()
+            if reuse is None:
+                # 保留现有所有权记录；探测恢复前不启动新服务覆盖它。
+                return 1
+            if not reuse:
                 self.ensure_server(fallback=True)
             _open_external(self.port)
             return 0
