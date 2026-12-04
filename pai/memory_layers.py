@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from pai import paths
+from pai import profile as PF
 
 import datetime
 import pathlib
 import sqlite3
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-DB = paths.DATA_DIR / "memory.db"
+DB = PF.db_path()
 BASE = paths.DATA_DIR / "brain"
 
 CAPABILITY = {
@@ -25,9 +26,10 @@ CAPABILITY = {
 LAYERS = ("profile", "rules", "goals", "current_state")
 
 
-def _conn():
-    DB.parent.mkdir(parents=True, exist_ok=True)
-    c = sqlite3.connect(str(DB), timeout=10)
+def _conn(profile=None):
+    db = PF.db_path(profile)
+    db.parent.mkdir(parents=True, exist_ok=True)
+    c = sqlite3.connect(str(db), timeout=10)
     c.execute("""CREATE TABLE IF NOT EXISTS memory_layers(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         layer TEXT NOT NULL,
@@ -41,8 +43,8 @@ def _conn():
     return c
 
 
-def _ensure():
-    c = _conn()
+def _ensure(profile=None):
+    c = _conn(profile)
     try:
         n = c.execute("SELECT COUNT(*) FROM memory_layers").fetchone()[0]
         done = c.execute("SELECT value FROM memory_layers_meta WHERE key='migrated'").fetchone()
@@ -57,9 +59,9 @@ def _ensure():
         c.close()
 
 
-def read(layer):
-    _ensure()
-    c = _conn()
+def read(layer, profile=None):
+    _ensure(profile)
+    c = _conn(profile)
     try:
         rows = c.execute("SELECT content FROM memory_layers WHERE layer=? ORDER BY id", (str(layer),)).fetchall()
     finally:
@@ -69,11 +71,11 @@ def read(layer):
     return "\n\n".join(r[0] for r in rows)
 
 
-def remember(layer, title, body):
-    _ensure()
+def remember(layer, title, body, profile=None):
+    _ensure(profile)
     if layer not in ("projects", "lessons", "profile", "rules", "goals", "current_state"):
         raise ValueError("未知记忆层：%s" % layer)
-    c = _conn()
+    c = _conn(profile)
     try:
         c.execute("INSERT INTO memory_layers(layer,title,content,created_at) VALUES(?,?,?,?)",
                   (layer, str(title or ""), str(body or ""),
@@ -83,12 +85,12 @@ def remember(layer, title, body):
         c.close()
 
 
-def search(query, limit=8):
-    _ensure()
+def search(query, limit=8, profile=None):
+    _ensure(profile)
     q = str(query or "").strip()
     if not q:
         return []
-    c = _conn()
+    c = _conn(profile)
     try:
         rows = c.execute("SELECT layer,title,content FROM memory_layers WHERE content LIKE ? ORDER BY id DESC LIMIT ?",
                          ("%" + q + "%", int(limit))).fetchall()
@@ -97,14 +99,14 @@ def search(query, limit=8):
     return [{"path": "%s/%s" % (r[0], r[1]), "text": r[2][:1200]} for r in rows]
 
 
-def prompt_block(max_chars=1200):
-    _ensure()
+def prompt_block(max_chars=1200, profile=None):
+    _ensure(profile)
     parts = []
     for n in LAYERS:
-        t = read(n).strip()
+        t = read(n, profile=profile).strip()
         if t and t != "# %s" % n:
             parts.append("[%s]\n%s" % (n, t))
-    c = _conn()
+    c = _conn(profile)
     try:
         rows = c.execute("SELECT title,content FROM memory_layers WHERE layer='lessons' ORDER BY id DESC LIMIT 3").fetchall()
     finally:
