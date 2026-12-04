@@ -150,7 +150,8 @@ class TestBadInputRejected(WebCase):
     def test_negative_content_length(self):
         status, body = request(self.port, "POST", "/api/chat", raw=b"{}",
                                headers={"Content-Type": "application/json",
-                                        "Content-Length": "-5"})
+                                        "Content-Length": "-5",
+                                        "Connection": "close"})
         self.assertEqual(400, status)
 
 

@@ -792,6 +792,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"ok": True, "model": M10.active_provider(),
                              "version": _version(),
                              "db": str(db_path), "db_exists": Path(db_path).exists(),
+                             "desktop_instance": (os.environ.get("PAI_DESKTOP_INSTANCE") or ""),
                              "agentd": AGENTD_URL,
                              "agentd_available": _agentd_available(),
                              "approval_mode": (os.environ.get("PAI_APPROVAL_MODE") or "ledger"),
@@ -1326,8 +1327,8 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return None, 400, "请求长度非法"
         if n < 0:
-            # read(-5) 会抛 ValueError，而且抛在 dispatch 的 try 之外=连接直接断、
-            # 页面只看到一个没有响应的请求。长度不合法就该在这里说明白。
+            # 负长度属于非法消息 framing；关闭连接，避免未读请求体污染后续请求。
+            self.close_connection = True
             return None, 400, "请求长度非法"
         if n > limit:
             # 不收下这批字节就回 413：剩下的还堵在 socket 里，同连接的下一个请求会读串。

@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
+import json
 import pathlib
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -33,6 +35,7 @@ class DesktopShellStartupTest(unittest.TestCase):
         process.poll.return_value = None
         shell.server_process = process
         with mock.patch.dict(sys.modules, {"webview": None}), \
+             mock.patch.object(shell, "_reuse_fallback_server", return_value=False), \
              mock.patch.object(shell, "ensure_server", return_value=True) as ensure, \
              mock.patch.object(desktop_shell, "_open_external") as open_external:
             self.assertEqual(shell.run(), 0)
@@ -41,6 +44,54 @@ class DesktopShellStartupTest(unittest.TestCase):
         open_external.assert_called_once_with(shell.port)
         process.terminate.assert_not_called()
         process.kill.assert_not_called()
+
+
+    def test_reuses_only_matching_owned_fallback_instance(self):
+        shell = desktop_shell.Shell(port=18753, tray=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = pathlib.Path(tmp) / "fallback.json"
+            marker.write_text(json.dumps({
+                "port": 18754, "instance": "owned-instance", "pid": 1234
+            }), encoding="utf-8")
+            with mock.patch.object(desktop_shell, "_fallback_state_path", return_value=marker), \
+                 mock.patch.object(desktop_shell, "_health_payload",
+                                   return_value={"desktop_instance": "owned-instance"}), \
+                 mock.patch.dict(sys.modules, {"webview": None}), \
+                 mock.patch.object(desktop_shell.subprocess, "Popen") as popen, \
+                 mock.patch.object(desktop_shell, "_open_external") as open_external:
+                self.assertEqual(shell.run(), 0)
+
+            self.assertEqual(shell.port, 18754)
+            popen.assert_not_called()
+            open_external.assert_called_once_with(18754)
+
+    def test_does_not_reuse_unowned_or_mismatched_service(self):
+        shell = desktop_shell.Shell(port=18753, tray=False)
+        process = mock.Mock()
+        process.pid = 4321
+        process.poll.return_value = None
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = pathlib.Path(tmp) / "fallback.json"
+            marker.write_text(json.dumps({
+                "port": 18753, "instance": "stale-instance", "pid": 1234
+            }), encoding="utf-8")
+            with mock.patch.object(desktop_shell, "_fallback_state_path", return_value=marker), \
+                 mock.patch.object(desktop_shell, "_health_payload",
+                                   return_value={"desktop_instance": "different-instance"}), \
+                 mock.patch.object(desktop_shell, "_healthy",
+                                   side_effect=[True, False, True]), \
+                 mock.patch.object(desktop_shell.subprocess, "Popen", return_value=process) as popen, \
+                 mock.patch.object(desktop_shell, "_write_fallback_state") as write_state:
+                self.assertFalse(shell._reuse_fallback_server())
+                self.assertTrue(shell.ensure_server(fallback=True))
+
+            self.assertEqual(shell.port, 18754)
+            popen.assert_called_once()
+            env = popen.call_args.kwargs["env"]
+            self.assertEqual(env["PAI_NATIVE_CONFIRM"], "1")
+            self.assertEqual(env["PAI_REQUIRE_NATIVE_CONFIRM"], "1")
+            self.assertTrue(env["PAI_DESKTOP_INSTANCE"])
+            write_state.assert_called_once_with(18754, shell._fallback_instance, 4321)
 
     def test_server_is_stopped_if_native_window_creation_fails(self):
         shell = desktop_shell.Shell(port=18753, tray=False)

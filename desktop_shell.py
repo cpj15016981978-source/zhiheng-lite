@@ -17,11 +17,14 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import secrets
 import pathlib
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -35,12 +38,44 @@ APP_NAME = "ZhihengDesktop"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 
+def _health_payload(port):
+    with urllib.request.urlopen("http://%s:%d/api/health" % (HOST, port), timeout=1.5) as r:
+        if r.status != 200:
+            raise RuntimeError("本机服务健康检查失败")
+        return json.loads(r.read().decode("utf-8"))
+
+
 def _healthy(port):
     try:
-        with urllib.request.urlopen("http://%s:%d/api/health" % (HOST, port), timeout=1.5) as r:
-            return r.status == 200
+        _health_payload(port)
+        return True
     except Exception:
         return False
+
+
+def _fallback_state_path():
+    user = os.environ.get("USERNAME") or os.environ.get("USER") or "default"
+    suffix = hashlib.sha256(user.encode("utf-8")).hexdigest()[:12]
+    return pathlib.Path(tempfile.gettempdir()) / ("zhiheng-desktop-fallback-%s.json" % suffix)
+
+
+def _write_fallback_state(port, instance, pid):
+    path = _fallback_state_path()
+    payload = {"port": int(port), "instance": str(instance), "pid": int(pid)}
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(json.dumps(payload), encoding="utf-8")
+    os.replace(str(temp), str(path))
+
+
+def _clear_fallback_state(instance=None):
+    path = _fallback_state_path()
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+        if instance is not None and state.get("instance") != instance:
+            return
+        path.unlink()
+    except (OSError, ValueError, TypeError):
+        pass
 
 
 def _edge_path():
@@ -106,8 +141,31 @@ class Shell:
         self._stopped = False
         self.attach = bool(attach)
         self.nonce = ""
+        self._fallback_instance = ""
 
-    def ensure_server(self):
+    def _reuse_fallback_server(self):
+        path = _fallback_state_path()
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+            port = int(state["port"])
+            instance = str(state["instance"])
+            if not instance:
+                raise ValueError("missing fallback instance")
+            health = _health_payload(port)
+            if health.get("desktop_instance") != instance:
+                raise ValueError("fallback instance mismatch")
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            return False
+        self.port = port
+        self._fallback_instance = instance
+        # 复用只依据本程序实例标记；不生成新 nonce，也不改变服务端原有确认策略。
+        return True
+
+    def ensure_server(self, fallback=False):
         if _healthy(self.port):
             if self.attach:
                 return False
@@ -118,11 +176,17 @@ class Shell:
                     break
             else:
                 raise RuntimeError("附近没有可用端口，无法启用带外确认")
-        # nonce 只在本进程内存；不写进 HTML，也不让 HTTP 页面自己生成。
+        # nonce 只由本机桌面壳生成；浏览器降级复用时保留服务端原有 nonce。
         self.nonce = secrets.token_urlsafe(32)
         os.environ["PAI_UI_NONCE"] = self.nonce
         os.environ["PAI_NATIVE_CONFIRM"] = "1"
         os.environ["PAI_REQUIRE_NATIVE_CONFIRM"] = "1"
+        if fallback:
+            self._fallback_instance = secrets.token_urlsafe(24)
+            os.environ["PAI_DESKTOP_INSTANCE"] = self._fallback_instance
+        else:
+            self._fallback_instance = ""
+            os.environ.pop("PAI_DESKTOP_INSTANCE", None)
 
         # 通过 webapp.py 的正式入口启动子进程，而不是直接调用 webapp.start()。
         # 这样桌面壳与 start.bat 共享同一套模型、网络策略、已保存 Provider、
@@ -143,6 +207,9 @@ class Shell:
         )
         for _ in range(60):
             if _healthy(self.port):
+                if fallback:
+                    _write_fallback_state(self.port, self._fallback_instance,
+                                          self.server_process.pid)
                 return True
             code = self.server_process.poll()
             if code is not None:
@@ -156,6 +223,9 @@ class Shell:
         process = self.server_process
         self.server_process = None
         if process is None or process.poll() is not None:
+            if self._fallback_instance:
+                _clear_fallback_state(self._fallback_instance)
+                self._fallback_instance = ""
             return
         process.terminate()
         try:
@@ -166,6 +236,9 @@ class Shell:
                 process.wait(timeout=5)
             except Exception:
                 pass
+        if self._fallback_instance:
+            _clear_fallback_state(self._fallback_instance)
+            self._fallback_instance = ""
 
     def _apply_theme(self):
         if not self.window:
@@ -216,7 +289,8 @@ class Shell:
         try:
             import webview
         except Exception:
-            self.ensure_server()
+            if not self._reuse_fallback_server():
+                self.ensure_server(fallback=True)
             _open_external(self.port)
             return 0
         self.ensure_server()
