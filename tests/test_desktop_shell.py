@@ -91,7 +91,34 @@ class DesktopShellStartupTest(unittest.TestCase):
             self.assertEqual(env["PAI_NATIVE_CONFIRM"], "1")
             self.assertEqual(env["PAI_REQUIRE_NATIVE_CONFIRM"], "1")
             self.assertTrue(env["PAI_DESKTOP_INSTANCE"])
-            write_state.assert_called_once_with(18754, shell._fallback_instance, 4321)
+            self.assertTrue(env["PAI_DESKTOP_CONTROL_TOKEN"])
+            write_state.assert_called_once_with(
+                18754, shell._fallback_instance, shell._fallback_control_token, 4321)
+
+
+    def test_stop_command_targets_only_verified_fallback_instance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = pathlib.Path(tmp) / "fallback.json"
+            marker.write_text(json.dumps({
+                "port": 18755, "instance": "owned-instance",
+                "control_token": "local-control-token", "pid": 2345
+            }), encoding="utf-8")
+            response = mock.MagicMock()
+            response.status = 200
+            response.__enter__.return_value = response
+            with mock.patch.object(desktop_shell, "_fallback_state_path", return_value=marker), \
+                 mock.patch.object(desktop_shell, "_health_payload",
+                                   side_effect=[{"desktop_instance": "owned-instance"},
+                                                OSError("server stopped")]), \
+                 mock.patch.object(desktop_shell.urllib.request, "urlopen",
+                                   return_value=response) as urlopen, \
+                 mock.patch.object(desktop_shell.time, "sleep"):
+                self.assertTrue(desktop_shell.stop_fallback_server())
+
+            request = urlopen.call_args.args[0]
+            self.assertTrue(request.full_url.endswith("/api/desktop/shutdown"))
+            self.assertEqual(request.get_header("X-zhiheng-control"), "local-control-token")
+            self.assertFalse(marker.exists())
 
     def test_server_is_stopped_if_native_window_creation_fails(self):
         shell = desktop_shell.Shell(port=18753, tray=False)

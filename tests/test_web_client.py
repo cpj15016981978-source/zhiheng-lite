@@ -147,6 +147,14 @@ class TestBadInputRejected(WebCase):
         self.assertEqual(0, len(hist["episodes"]))
         self.assertNotIn(big, json.dumps(hist, ensure_ascii=False))
 
+
+    def test_desktop_shutdown_requires_local_control_token(self):
+        with mock.patch.dict(os.environ, {"PAI_DESKTOP_CONTROL_TOKEN": "expected-token"}):
+            status, body = request(self.port, "POST", "/api/desktop/shutdown", {},
+                                   headers={"X-Zhiheng-Control": "wrong-token"})
+        self.assertEqual(403, status)
+        self.assertFalse(body["ok"])
+
     def test_negative_content_length(self):
         status, body = request(self.port, "POST", "/api/chat", raw=b"{}",
                                headers={"Content-Type": "application/json",

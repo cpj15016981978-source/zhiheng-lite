@@ -1345,6 +1345,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self._blocked_origin():
             return
+        if self.path == "/api/desktop/shutdown":
+            token = (os.environ.get("PAI_DESKTOP_CONTROL_TOKEN") or "").strip()
+            if not token or self.headers.get("X-Zhiheng-Control", "") != token:
+                self._send(403, {"ok": False, "error": "缺少或错误的桌面服务控制令牌"})
+                return
+            self._send(200, {"ok": True})
+            threading.Thread(target=self.server.shutdown, daemon=True,
+                             name="pai-desktop-shutdown").start()
+            return
         payload, code, err = self._body(
             limit=16 * 1024 * 1024
             if self.path in ("/api/extract", "/api/asr", "/api/vision",

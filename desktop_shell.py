@@ -59,12 +59,53 @@ def _fallback_state_path():
     return pathlib.Path(tempfile.gettempdir()) / ("zhiheng-desktop-fallback-%s.json" % suffix)
 
 
-def _write_fallback_state(port, instance, pid):
+def _write_fallback_state(port, instance, control_token, pid):
     path = _fallback_state_path()
-    payload = {"port": int(port), "instance": str(instance), "pid": int(pid)}
+    payload = {"port": int(port), "instance": str(instance),
+               "control_token": str(control_token), "pid": int(pid)}
     temp = path.with_name(path.name + ".tmp")
     temp.write_text(json.dumps(payload), encoding="utf-8")
     os.replace(str(temp), str(path))
+
+
+def stop_fallback_server():
+    """只停止能用实例标记与本地控制令牌双重验证的后备服务。"""
+    path = _fallback_state_path()
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+        port = int(state["port"])
+        instance = str(state["instance"])
+        token = str(state["control_token"])
+        if not instance or not token:
+            raise ValueError("invalid fallback state")
+        if _health_payload(port).get("desktop_instance") != instance:
+            raise ValueError("fallback instance mismatch")
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        return False
+    request = urllib.request.Request(
+        "http://%s:%d/api/desktop/shutdown" % (HOST, port),
+        data=b"{}",
+        headers={"Content-Type": "application/json", "X-Zhiheng-Control": token},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=3) as response:
+            if response.status != 200:
+                return False
+    except Exception:
+        return False
+    for _ in range(20):
+        try:
+            _health_payload(port)
+        except Exception:
+            _clear_fallback_state(instance)
+            return True
+        time.sleep(0.25)
+    return False
 
 
 def _clear_fallback_state(instance=None):
@@ -142,6 +183,7 @@ class Shell:
         self.attach = bool(attach)
         self.nonce = ""
         self._fallback_instance = ""
+        self._fallback_control_token = ""
 
     def _reuse_fallback_server(self):
         path = _fallback_state_path()
@@ -149,8 +191,9 @@ class Shell:
             state = json.loads(path.read_text(encoding="utf-8"))
             port = int(state["port"])
             instance = str(state["instance"])
-            if not instance:
-                raise ValueError("missing fallback instance")
+            control_token = str(state["control_token"])
+            if not instance or not control_token:
+                raise ValueError("missing fallback identity")
             health = _health_payload(port)
             if health.get("desktop_instance") != instance:
                 raise ValueError("fallback instance mismatch")
@@ -162,6 +205,7 @@ class Shell:
             return False
         self.port = port
         self._fallback_instance = instance
+        self._fallback_control_token = control_token
         # 复用只依据本程序实例标记；不生成新 nonce，也不改变服务端原有确认策略。
         return True
 
@@ -183,10 +227,14 @@ class Shell:
         os.environ["PAI_REQUIRE_NATIVE_CONFIRM"] = "1"
         if fallback:
             self._fallback_instance = secrets.token_urlsafe(24)
+            self._fallback_control_token = secrets.token_urlsafe(32)
             os.environ["PAI_DESKTOP_INSTANCE"] = self._fallback_instance
+            os.environ["PAI_DESKTOP_CONTROL_TOKEN"] = self._fallback_control_token
         else:
             self._fallback_instance = ""
+            self._fallback_control_token = ""
             os.environ.pop("PAI_DESKTOP_INSTANCE", None)
+            os.environ.pop("PAI_DESKTOP_CONTROL_TOKEN", None)
 
         # 通过 webapp.py 的正式入口启动子进程，而不是直接调用 webapp.start()。
         # 这样桌面壳与 start.bat 共享同一套模型、网络策略、已保存 Provider、
@@ -209,6 +257,7 @@ class Shell:
             if _healthy(self.port):
                 if fallback:
                     _write_fallback_state(self.port, self._fallback_instance,
+                                          self._fallback_control_token,
                                           self.server_process.pid)
                 return True
             code = self.server_process.poll()
@@ -226,6 +275,7 @@ class Shell:
             if self._fallback_instance:
                 _clear_fallback_state(self._fallback_instance)
                 self._fallback_instance = ""
+                self._fallback_control_token = ""
             return
         process.terminate()
         try:
@@ -239,6 +289,7 @@ class Shell:
         if self._fallback_instance:
             _clear_fallback_state(self._fallback_instance)
             self._fallback_instance = ""
+            self._fallback_control_token = ""
 
     def _apply_theme(self):
         if not self.window:
@@ -325,9 +376,15 @@ def main(argv=None):
     ap.add_argument("--no-tray", action="store_true")
     ap.add_argument("--attach", action="store_true", help="复用已有 8753（不启用壳 nonce/原生确认）")
     ap.add_argument("--autostart", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--stop-fallback", action="store_true",
+                    help="停止本程序启动的浏览器后备服务")
     ap.add_argument("--install-autostart", action="store_true")
     ap.add_argument("--remove-autostart", action="store_true")
     ns = ap.parse_args(argv)
+    if ns.stop_fallback:
+        stopped = stop_fallback_server()
+        print("浏览器后备服务已停止" if stopped else "没有可验证的后备服务可停止")
+        return 0 if stopped else 1
     if ns.install_autostart:
         print("已安装开机自启：", install_autostart())
         return 0
