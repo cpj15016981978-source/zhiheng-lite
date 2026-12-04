@@ -42,6 +42,20 @@ class DesktopShellStartupTest(unittest.TestCase):
         process.terminate.assert_not_called()
         process.kill.assert_not_called()
 
+    def test_server_is_stopped_if_native_window_creation_fails(self):
+        shell = desktop_shell.Shell(port=18753, tray=False)
+        process = mock.Mock()
+        process.poll.return_value = None
+        shell.server_process = process
+        webview = mock.Mock()
+        webview.create_window.side_effect = RuntimeError("window backend unavailable")
+        with mock.patch.dict(sys.modules, {"webview": webview}), \
+             mock.patch.object(shell, "ensure_server", return_value=True):
+            with self.assertRaisesRegex(RuntimeError, "window backend unavailable"):
+                shell.run()
+
+        process.terminate.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
