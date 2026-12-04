@@ -197,7 +197,7 @@ class DesktopShellStartupTest(unittest.TestCase):
         response.status = 200
         response.__enter__.return_value = response
         with mock.patch.object(desktop_shell.urllib.request, "urlopen",
-                               return_value=response) as urlopen, \\
+                               return_value=response) as urlopen, \
              mock.patch.object(desktop_shell, "_clear_fallback_state") as clear:
             shell._stop_server()
 
