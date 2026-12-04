@@ -1059,8 +1059,9 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/settings/low_spec":
             self._send(200, {"ok": True, **LOWSPEC.status()})
         elif self.path == "/api/memory/layers":
+            layer_db = mem.db_path if mem is not None else None
             self._send(200, {"ok": True, "items": [
-                {"layer": n, "text": ML.read(n)} for n in ML.LAYERS]})
+                {"layer": n, "text": ML.read(n, db_path=layer_db)} for n in ML.LAYERS]})
         elif self.path == "/api/settings/autostart":
             self._send(200, {"ok": True, **SU.status()})
         elif self.path == "/api/backup/status":
