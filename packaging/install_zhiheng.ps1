@@ -36,11 +36,16 @@ if ($Exists) {
 }
 
 New-Item -ItemType Directory -Force -Path $Target | Out-Null
-if (-not (Test-Path (Join-Path $Target 'python\python.exe'))) {
-  if (-not (Test-Path $PySrc)) { throw "缺少 Python 运行时：$PySrc" }
-  robocopy $PySrc (Join-Path $Target 'python') /E /NFL /NDL /NJH /NJS /NP | Out-Null
-  if ($LASTEXITCODE -ge 8) { throw "复制 Python 失败：$LASTEXITCODE" }
-}
+if (-not (Test-Path $PySrc)) { throw "缺少 Python 运行时：$PySrc" }
+$TargetPythonDir = Join-Path $Target 'python'
+New-Item -ItemType Directory -Force -Path $TargetPythonDir | Out-Null
+# 升级时也同步打包好的运行时及其桌面依赖，避免旧 Python 环境缺少 pywebview。
+robocopy $PySrc $TargetPythonDir /E /NFL /NDL /NJH /NJS /NP | Out-Null
+if ($LASTEXITCODE -ge 8) { throw "复制 Python 失败：$LASTEXITCODE" }
+$Py = Join-Path $TargetPythonDir 'python.exe'
+& $Py -c "import webview, pystray, PIL"
+if ($LASTEXITCODE -ne 0) { throw "安装环境缺少桌面运行依赖，请重新生成完整安装包" }
+
 
 $Exclude = @('data', '.git', '__pycache__', 'python', 'install.log')
 robocopy $AppSrc $Target /E /XD $Exclude /XF *.bak /NFL /NDL /NJH /NJS /NP | Out-Null
