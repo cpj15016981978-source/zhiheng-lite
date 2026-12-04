@@ -116,6 +116,8 @@ _EXEMPT_TEXT = {
     ("world_contradiction", "detected_at"): "时间戳",
     ("world_contradiction", "resolution"): "解决说明，非用户原文",
     ("world_contradiction", "status"): "状态枚举",
+    ("memory_layers", "layer"): "记忆层枚举",
+    ("memory_layers", "created_at"): "时间戳",
     ("memory_layers_meta", "key"): "系统键",
     ("memory_layers_meta", "value"): "迁移状态标记",
 }
@@ -579,6 +581,14 @@ class Memory:
         for table, cols, action in _TEXT_HOSTS:
             if action != "delete_row":
                 continue
+            # memory_layers 是由独立模块按需建表的；旧 profile DB 可能尚无此表。
+            if table == "memory_layers":
+                exists = self.conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                    (table,),
+                ).fetchone()
+                if exists is None:
+                    continue
             rows = self.conn.execute(
                 "SELECT id, %s FROM %s" % (", ".join(cols), table)).fetchall()
             hit = [r["id"] for r in rows
