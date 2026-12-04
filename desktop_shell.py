@@ -220,18 +220,18 @@ class Shell:
             _open_external(self.port)
             return 0
         self.ensure_server()
-        self.window = webview.create_window(
-            "知衡", "http://%s:%d/chat" % (HOST, self.port),
-            width=1280, height=860, min_size=(960, 640),
-            background_color="#0b1118" if self.theme == "dark" else "#f3eee4",
-            confirm_close=True,
-        )
         try:
-            self.window.events.loaded += self._apply_theme
-        except Exception:
-            pass
-        self.start_tray()
-        try:
+            self.window = webview.create_window(
+                "知衡", "http://%s:%d/chat" % (HOST, self.port),
+                width=1280, height=860, min_size=(960, 640),
+                background_color="#0b1118" if self.theme == "dark" else "#f3eee4",
+                confirm_close=True,
+            )
+            try:
+                self.window.events.loaded += self._apply_theme
+            except Exception:
+                pass
+            self.start_tray()
             webview.start(debug=False)
         finally:
             if self.icon is not None:
