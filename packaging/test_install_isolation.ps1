@@ -73,6 +73,64 @@ function Assert-ChildPath([string]$Path, [string]$Root, [string]$Label) {
   return $Full
 }
 
+function Get-LoggedBackupPath([string]$LogText) {
+  # backup.create() is currently printed as a Python dict repr, not JSON.
+  # Parse only its quoted path value; never evaluate installer output.
+  $Marker = "'path'"
+  $KeyIndex = $LogText.IndexOf($Marker, [System.StringComparison]::Ordinal)
+  if ($KeyIndex -lt 0) { throw 'Installer log does not contain a structured backup path field.' }
+  if ($LogText.IndexOf($Marker, $KeyIndex + $Marker.Length, [System.StringComparison]::Ordinal) -ge 0) {
+    throw 'Installer log contains more than one backup path field; refusing ambiguous evidence.'
+  }
+
+  $ColonIndex = $LogText.IndexOf(':', $KeyIndex + $Marker.Length)
+  if ($ColonIndex -lt 0) { throw 'Installer backup path field is malformed.' }
+  $Between = $LogText.Substring($KeyIndex + $Marker.Length, $ColonIndex - ($KeyIndex + $Marker.Length))
+  if (-not [string]::IsNullOrWhiteSpace($Between)) { throw 'Installer backup path field is malformed.' }
+
+  $Cursor = $ColonIndex + 1
+  while ($Cursor -lt $LogText.Length -and [char]::IsWhiteSpace($LogText[$Cursor])) { $Cursor++ }
+  if ($Cursor -ge $LogText.Length) { throw 'Installer backup path value is missing.' }
+  $Quote = [string]$LogText[$Cursor]
+  if ($Quote -ne "'" -and $Quote -ne '"') { throw 'Installer backup path is not a quoted string.' }
+  $Cursor++
+  $Value = ''
+  $Closed = $false
+
+  while ($Cursor -lt $LogText.Length) {
+    $Char = [string]$LogText[$Cursor]
+    if ($Char -eq $Quote) {
+      $Closed = $true
+      $Cursor++
+      break
+    }
+    if ($Char -eq '\') {
+      $Cursor++
+      if ($Cursor -ge $LogText.Length) { throw 'Installer backup path ends with an incomplete escape.' }
+      $Escaped = [string]$LogText[$Cursor]
+      if ($Escaped -eq '\') {
+        $Value += '\'
+      } elseif ($Escaped -eq $Quote) {
+        $Value += $Quote
+      } else {
+        throw "Unsupported escape in installer backup path: \$Escaped"
+      }
+    } else {
+      $Value += $Char
+    }
+    $Cursor++
+  }
+
+  if (-not $Closed -or [string]::IsNullOrWhiteSpace($Value)) {
+    throw 'Installer backup path is unterminated or empty.'
+  }
+  while ($Cursor -lt $LogText.Length -and [char]::IsWhiteSpace($LogText[$Cursor])) { $Cursor++ }
+  if ($Cursor -lt $LogText.Length -and $LogText[$Cursor] -ne ',' -and $LogText[$Cursor] -ne '}') {
+    throw 'Installer backup path value has unexpected trailing content.'
+  }
+  return Get-FullPath $Value
+}
+
 function Test-PathContains([string]$Parent, [string]$Child) {
   $ParentFull = Get-FullPath $Parent
   $ChildFull = Get-FullPath $Child
@@ -250,13 +308,23 @@ if ($LASTEXITCODE -ne 0) { throw "Isolated installer process failed with exit co
 $LogPath = Join-Path (Split-Path -Parent $InstallerFull) 'install.log'
 if (-not (Test-Path -LiteralPath $LogPath -PathType Leaf)) { throw "Installer log not found: $LogPath" }
 $LogText = Get-Content -LiteralPath $LogPath -Raw
-if ($LogText.IndexOf($DataDirFull, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
-  throw 'Installer log does not prove that the child backup process used the isolated PAI_DATA_DIR.'
+$LoggedBackupPath = Get-LoggedBackupPath $LogText
+# Resolve the reported path and enforce a directory-boundary check. A textual
+# prefix match alone would incorrectly accept sibling paths such as data-backup.
+$LoggedBackupPath = Assert-ChildPath $LoggedBackupPath $DataDirFull 'Installer-reported backup path'
+if (-not (Test-Path -LiteralPath $LoggedBackupPath -PathType Leaf)) {
+  throw "Installer-reported backup path is not an existing file: $LoggedBackupPath"
 }
 $BackupDir = Join-Path $DataDirFull 'backups'
 $NewBackups = @(Get-ChildItem -LiteralPath $BackupDir -Filter 'qingniao-backup-*.zip' -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $StartedAt })
 if ($NewBackups.Count -lt 1) { throw 'No new backup was created under the isolated data directory.' }
+$MatchedLoggedBackup = @($NewBackups | Where-Object {
+  (Get-FullPath $_.FullName).Equals($LoggedBackupPath, [System.StringComparison]::OrdinalIgnoreCase)
+})
+if ($MatchedLoggedBackup.Count -ne 1) {
+  throw 'Installer-reported backup path does not identify exactly one new backup under the isolated data directory.'
+}
 foreach ($Backup in $NewBackups) {
   $null = Assert-ChildPath $Backup.FullName $DataDirFull 'Backup file'
 }
-Write-Host "PASS: installer log records the isolated PAI_DATA_DIR and a new backup file was found there: $DataDirFull"
+Write-Host "PASS: installer log path resolves to a new backup file inside the isolated data directory: $LoggedBackupPath"
