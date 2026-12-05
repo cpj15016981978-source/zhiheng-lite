@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 param(
   [string]$Target = (Join-Path $env:LOCALAPPDATA 'Programs\Zhiheng'),
   [switch]$NoShortcut
@@ -28,6 +28,8 @@ if ($Exists) {
     Log 'backup before upgrade'
     Push-Location $Target
     try {
+      # The child Python process inherits PAI_DATA_DIR from this PowerShell process.
+      # Leave it unset for normal users so pai.paths keeps its existing default data directory.
       $out = & $Py -c "from pai import backup; print(backup.create())" 2>&1
       Log ($out -join "`n")
       if ($LASTEXITCODE -ne 0) { throw "backup failed: $out" }
@@ -36,11 +38,16 @@ if ($Exists) {
 }
 
 New-Item -ItemType Directory -Force -Path $Target | Out-Null
-if (-not (Test-Path (Join-Path $Target 'python\python.exe'))) {
-  if (-not (Test-Path $PySrc)) { throw "缺少 Python 运行时：$PySrc" }
-  robocopy $PySrc (Join-Path $Target 'python') /E /NFL /NDL /NJH /NJS /NP | Out-Null
-  if ($LASTEXITCODE -ge 8) { throw "复制 Python 失败：$LASTEXITCODE" }
-}
+if (-not (Test-Path $PySrc)) { throw "缺少 Python 运行时：$PySrc" }
+$TargetPythonDir = Join-Path $Target 'python'
+New-Item -ItemType Directory -Force -Path $TargetPythonDir | Out-Null
+# 升级时也同步打包好的运行时及其桌面依赖，避免旧 Python 环境缺少 pywebview。
+robocopy $PySrc $TargetPythonDir /E /NFL /NDL /NJH /NJS /NP | Out-Null
+if ($LASTEXITCODE -ge 8) { throw "复制 Python 失败：$LASTEXITCODE" }
+$Py = Join-Path $TargetPythonDir 'python.exe'
+& $Py -c "import webview, pystray, PIL"
+if ($LASTEXITCODE -ne 0) { throw "安装环境缺少桌面运行依赖，请重新生成完整安装包" }
+
 
 $Exclude = @('data', '.git', '__pycache__', 'python', 'install.log')
 robocopy $AppSrc $Target /E /XD $Exclude /XF *.bak /NFL /NDL /NJH /NJS /NP | Out-Null
@@ -49,17 +56,11 @@ if ($LASTEXITCODE -ge 8) { throw "复制程序失败：$LASTEXITCODE" }
 $Launch = @'
 @echo off
 cd /d "%~dp0"
-set "URL=http://127.0.0.1:8753/chat"
-set "DB=%LOCALAPPDATA%\Zhiheng\data\memory.db"
-if not exist "%LOCALAPPDATA%\Zhiheng\data" mkdir "%LOCALAPPDATA%\Zhiheng\data"
-powershell -NoProfile -Command "try{$r=Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8753/api/health' -TimeoutSec 2; if($r.StatusCode -eq 200){exit 0}}catch{}; exit 1"
-if not errorlevel 1 goto :open
-start "" /min "%~dp0python\python.exe" webapp.py --no-browser --db "%DB%" --allow-real-db
-timeout /t 6 /nobreak >nul
-:open
-set "EDGE=%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"
-if not exist "%EDGE%" set "EDGE=%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"
-if exist "%EDGE%" (start "" "%EDGE%" --app=%URL%) else (start "" %URL%)
+if exist "%~dp0python\pythonw.exe" (
+  start "" "%~dp0python\pythonw.exe" "%~dp0desktop_shell.py" --theme dark
+) else (
+  start "" "%~dp0python\python.exe" "%~dp0desktop_shell.py" --theme dark
+)
 '@
 Set-Content -Path (Join-Path $Target 'start-zhiheng.bat') -Value $Launch -Encoding ascii
 

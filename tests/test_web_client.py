@@ -11,6 +11,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -40,7 +41,8 @@ def request(port, method, path, body=None, host=None, raw=None, headers=None):
 class WebCase(unittest.TestCase):
     def setUp(self):
         self.db = os.path.join(tempfile.mkdtemp(), "web.db")
-        self.httpd, self.thread = webapp.start(port=0, db_path=self.db, quiet=True)
+        self.httpd, self.thread = webapp.start(
+            port=0, db_path=self.db, quiet=True, ready_timeout=40)
         self.port = self.httpd.server_address[1]
 
     def tearDown(self):
@@ -147,10 +149,19 @@ class TestBadInputRejected(WebCase):
         self.assertEqual(0, len(hist["episodes"]))
         self.assertNotIn(big, json.dumps(hist, ensure_ascii=False))
 
+
+    def test_desktop_shutdown_requires_local_control_token(self):
+        with mock.patch.dict(os.environ, {"PAI_DESKTOP_CONTROL_TOKEN": "expected-token"}):
+            status, body = request(self.port, "POST", "/api/desktop/shutdown", {},
+                                   headers={"X-Zhiheng-Control": "wrong-token"})
+        self.assertEqual(403, status)
+        self.assertFalse(body["ok"])
+
     def test_negative_content_length(self):
         status, body = request(self.port, "POST", "/api/chat", raw=b"{}",
                                headers={"Content-Type": "application/json",
-                                        "Content-Length": "-5"})
+                                        "Content-Length": "-5",
+                                        "Connection": "close"})
         self.assertEqual(400, status)
 
 
@@ -167,7 +178,8 @@ class TestEndToEndCapabilities(WebCase):
         self.assertTrue(len(hist["episodes"]) >= 1)
 
         webapp.stop(self.httpd, self.thread)             # 关掉
-        self.httpd, self.thread = webapp.start(port=0, db_path=self.db, quiet=True)
+        self.httpd, self.thread = webapp.start(
+            port=0, db_path=self.db, quiet=True, ready_timeout=40)
         self.port = self.httpd.server_address[1]
         _, state2 = request(self.port, "GET", "/api/state")
         self.assertTrue(any("1959" in f["object"] for f in state2["facts"]))
@@ -247,7 +259,8 @@ class TestAffectAndSelfOverHttp(WebCase):
                          "身份不许被一句话悄悄改写")
 
         webapp.stop(self.httpd, self.thread)
-        self.httpd, self.thread = webapp.start(port=0, db_path=self.db, quiet=True)
+        self.httpd, self.thread = webapp.start(
+            port=0, db_path=self.db, quiet=True, ready_timeout=40)
         self.port = self.httpd.server_address[1]
         _, s3 = request(self.port, "GET", "/api/state")
         self.assertEqual(ident1["created_ts"], s3["self"]["identity"]["created_ts"],

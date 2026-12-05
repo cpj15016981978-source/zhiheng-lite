@@ -48,3 +48,9 @@ qwen-agent==0.0.34
 soundfile==0.14.0
 tqdm==4.70.1             # qwen_agent/tools/python_executor.py:28 进度条；qwen-agent 未声明这个传递依赖
 python-dateutil==4.0.0   # qwen_agent/tools/python_executor.py:64 DateRuntime
+
+# ── 桌面入口依赖：WebView 优先；缺失时仍可回退到系统浏览器 ────────────────
+pywebview>=5.4,<7
+# 系统托盘为可选增强；缺少时桌面窗口与 Web 服务仍可正常运行。
+pystray>=0.19.5,<1
+Pillow>=10,<13

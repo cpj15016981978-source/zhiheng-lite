@@ -792,6 +792,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"ok": True, "model": M10.active_provider(),
                              "version": _version(),
                              "db": str(db_path), "db_exists": Path(db_path).exists(),
+                             "desktop_instance": (os.environ.get("PAI_DESKTOP_INSTANCE") or ""),
                              "agentd": AGENTD_URL,
                              "agentd_available": _agentd_available(),
                              "approval_mode": (os.environ.get("PAI_APPROVAL_MODE") or "ledger"),
@@ -1326,8 +1327,8 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return None, 400, "请求长度非法"
         if n < 0:
-            # read(-5) 会抛 ValueError，而且抛在 dispatch 的 try 之外=连接直接断、
-            # 页面只看到一个没有响应的请求。长度不合法就该在这里说明白。
+            # 负长度属于非法消息 framing；关闭连接，避免未读请求体污染后续请求。
+            self.close_connection = True
             return None, 400, "请求长度非法"
         if n > limit:
             # 不收下这批字节就回 413：剩下的还堵在 socket 里，同连接的下一个请求会读串。
@@ -1343,6 +1344,15 @@ class Handler(BaseHTTPRequestHandler):
         if self._blocked_host():
             return
         if self._blocked_origin():
+            return
+        if self.path == "/api/desktop/shutdown":
+            token = (os.environ.get("PAI_DESKTOP_CONTROL_TOKEN") or "").strip()
+            if not token or self.headers.get("X-Zhiheng-Control", "") != token:
+                self._send(403, {"ok": False, "error": "缺少或错误的桌面服务控制令牌"})
+                return
+            self._send(200, {"ok": True})
+            threading.Thread(target=self.server.shutdown, daemon=True,
+                             name="pai-desktop-shutdown").start()
             return
         payload, code, err = self._body(
             limit=16 * 1024 * 1024
@@ -2845,9 +2855,9 @@ def main(argv=None):
     os.environ.setdefault("PAI_A1_ACTIVITY", "on")
     ap = argparse.ArgumentParser(description="个人AI系统 · 本机图形界面（只绑 127.0.0.1）")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
-    ap.add_argument("--db", default=None, help="记忆库路径（默认 data/memory.db）")
+    ap.add_argument("--db", default=None, help="记忆库路径（默认用户数据目录 memory.db）")
     ap.add_argument("--allow-real-db", action="store_true",
-                    help="显式允许 --db 指向项目 data/ 下的真库")
+                    help="显式允许 --db 指向程序目录 data/ 下的旧版数据库")
     ap.add_argument("--live", action="store_true", help="先悄悄输入模型密钥再开界面")
     ap.add_argument("--no-browser", action="store_true", help="只起服务，不自动开浏览器")
     ap.add_argument("--profile", default=None,
@@ -2870,16 +2880,18 @@ def main(argv=None):
     if ns.profile:
         os.environ["PAI_PROFILE"] = PF.normalize(ns.profile)
     db = Path(ns.db) if ns.db else PF.db_path(ns.profile)
-    data_root = PATHS.DATA_DIR
+    # 用户数据目录（例如 %LOCALAPPDATA%\Zhiheng\data）就是正常运行库，
+    # 不应被“真实数据库”保护门禁拦截。门禁只保护随程序分发的旧版
+    # APP_ROOT/data，避免误把仓库/程序目录里的数据库当成用户库写入。
     legacy_data = PATHS.APP_ROOT / "data"
     try:
         dbr = db.resolve()
-        inside = any(r.resolve() == dbr or r.resolve() in dbr.parents
-                     for r in (data_root, legacy_data))
+        legacy_root = legacy_data.resolve()
+        inside_legacy_data = legacy_root == dbr or legacy_root in dbr.parents
     except OSError:
-        inside = False
-    if inside and not ns.allow_real_db:
-        print("拒绝启动：--db 指向用户/项目 data 下的库；确需真库请加 --allow-real-db")
+        inside_legacy_data = False
+    if inside_legacy_data and not ns.allow_real_db:
+        print("拒绝启动：--db 指向程序目录 data/ 下的旧版数据库；确需使用请加 --allow-real-db")
         return 2
     if ns.live:
         _enter_live_key()
