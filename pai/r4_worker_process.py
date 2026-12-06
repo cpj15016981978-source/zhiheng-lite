@@ -73,6 +73,13 @@ class WorkerProcessLauncher:
             child = self._children.get(target.execution_id)
             return child if child is not None and child._matches(target) else None
 
+    def forget_settled(self, ticket: ExecutionTicket) -> None:
+        """Drop an exited handle after its caller commits authoritative settlement."""
+        with self._lock:
+            child = self._children.get(ticket.execution_id)
+            if child is not None and child._ticket == ticket and child._process.poll() is not None:
+                del self._children[ticket.execution_id]
+
     def launch(self, conn: sqlite3.Connection, ticket: ExecutionTicket, job: dict,
                allow_start: AuthorizeStart) -> bool:
         """Reserve once, spawn inert, then send START under a fresh SQLite fence.
