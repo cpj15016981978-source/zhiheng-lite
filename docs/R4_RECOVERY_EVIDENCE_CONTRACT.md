@@ -49,3 +49,14 @@
 | 上次执行副作用 | [pai/job_worker.py:389–429](https://github.com/cpj15016981978-source/zhiheng-lite/blob/b0ee096fb6f71b39e7f30d69f71c7ac555d673e9/pai/job_worker.py#L389-L429)；[pai/r4_prior_execution_reviews.py:67–131](https://github.com/cpj15016981978-source/zhiheng-lite/blob/b0ee096fb6f71b39e7f30d69f71c7ac555d673e9/pai/r4_prior_execution_reviews.py#L67-L131) | **部分具备。** Worker 记录认领、执行结果与错误，动作在事务外，可能先产生副作用再失败；这些行不是副作用安全证明。人工核验表能绑定新版核验，但正式的执行记录代次、可验证证据及写入方尚未接通。 |
 
 生产入口仍需显式注入可信证明提供器；当前分支未找到运行路径调用 `build_windows_approval_ingress` 或构造并装配正式 `RecoveryReadiness`。下一批建议先做独立 R4 计划定义模块（显式登记、完整依赖图、截止值、版本化策略引用、审批消费前重核），使用临时 SQLite 验证 EP-02/03/04/06；不接旧 Plan/Worker 写路径，不运行迁移。正式副作用证据没有来源时，端到端恢复仍须拒绝。
+
+
+## 5. 真实执行端的接入隔离（待单独授权）
+
+固定比对：R4 `12cf6c689b0b4cc965f019cf92d10fa6376687aa` 与 [PR #5](https://github.com/cpj15016981978-source/zhiheng-lite/pull/5) 的 `ee5c1f9bd873d36a75d9527ae56bdc3f7607e60f`（仍 Draft）。PR #5 和候选接入共同涉及 `pai/job_runner.py`、`pai/job_worker.py` 及其测试。PR #5 检查点记录的是动作返回后的输出；崩溃可能发生在外部副作用之后、持久化之前。不能把检查点缺失或旧 `side_effects_checked` 标志当 R4 证据。
+
+- **认领边界：** 对显式登记、版本匹配的 R4 Job，在认领成功的同一 SQLite 事务分配并记住单调执行代次；未取得该代次或 CAS 未通过，不得派发。先接入专用的 R4 模式；未登记的旧 Job 保持原路径。核对 `job_runner.start` 和普通 Worker 入口，避免它们绕过 R4 专用边界。
+- **派发边界：** 在外部动作之前，持久化该代次的派发意图；这不等于外部动作已经发生。写失败则不派发；已写意图但没有来源证明结局时记为未知。失败后的核验绑定当前失败版本与同一执行代次，不通过推断补登旧运行；未经目标系统复核，不标记 `effects_cleared`。
+- **验收：** 用隔离数据库验证普通路径不能认领受 R4 保护的 Job、认领审计与代次原子提交、意图写失败时动作调用次数为零、模拟外部动作后崩溃保持未知、旧代次证明被拒，以及未登记 Job 的旧路径不变。不以这些测试替代 Windows 原生验证或生产启用授权。
+
+本节仅固定接入边界和验收条件，未修改 Runner、Worker、PR #5 或生产配置。
