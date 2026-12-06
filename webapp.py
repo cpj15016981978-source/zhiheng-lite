@@ -108,6 +108,7 @@ from pai import persona_distill as PD
 from pai import relationship as REL
 from pai import graduation as GR
 from pai import job_runner as JR
+from pai import r4_web_approval as R4_APPROVAL
 from pai import job_worker as JW
 from pai import approval_token as TOK
 from pai import agent_registry as AR
@@ -203,11 +204,11 @@ def _dev_insecure():
     return (os.environ.get("PAI_DEV_INSECURE") or "").strip() in ("1", "on", "true", "yes")
 
 
-def _native_confirm(title, detail):
+def _native_confirm(title, detail, *, require_native=False):
     """桌面壳内高风险动作的系统级确认；要求开启但没开时 fail-closed。"""
     enabled = os.environ.get("PAI_NATIVE_CONFIRM", "").strip() in ("1", "on", "true", "yes")
     required = os.environ.get("PAI_REQUIRE_NATIVE_CONFIRM", "").strip() in ("1", "on", "true", "yes")
-    if required and (not enabled or os.name != "nt"):
+    if (required or require_native) and (not enabled or os.name != "nt"):
         return False
     if os.name != "nt" or not enabled:
         return True
@@ -2326,6 +2327,23 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:
                     self._send(400, {"ok": False, "error": "%s: %s" % (type(e).__name__, e)})
                 return
+            if self.path == R4_APPROVAL.API_PATH:
+                if not self._ui_gate():
+                    return
+                ingress = getattr(self.server, "r4_recovery_approval", None)
+                if not isinstance(ingress, R4_APPROVAL.ApprovalIngress) or _dev_insecure():
+                    self._send(503, {"ok": False, "error": "R4 恢复审批入口未启用"})
+                    return
+                try:
+                    status, body = ingress.approve(
+                        payload, self.headers,
+                        lambda title, detail: _native_confirm(title, detail, require_native=True),
+                    )
+                except Exception:
+                    self._send(500, {"ok": False, "error": "R4 恢复审批未能确认入库"})
+                    return
+                self._send(status, body)
+                return
             if self.path == "/api/coordinator/resume":
                 if not self._ui_gate():
                     return
@@ -2739,7 +2757,7 @@ def _enter_live_key():
     os.environ[key_var] = secret                           # 只进当前进程
 
 
-def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
+def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10, *, r4_recovery_approval=None):
     """装配并后台跑起来，返回 (httpd, thread)。测试与 serve() 共用这一条装配线。
 
     连接必须在【服务线程】里建：sqlite 对象跨线程使用直接报 ProgrammingError，
@@ -2752,6 +2770,7 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
     """
     httpd = ThreadingHTTPServer((LOOPBACK, port), Handler)
     httpd.daemon_threads = True
+    httpd.r4_recovery_approval = r4_recovery_approval
     ready = threading.Event()
     failed = []
     path = str(db_path or DB)
