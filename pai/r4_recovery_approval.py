@@ -13,11 +13,18 @@ import json
 import sqlite3
 from typing import Callable
 
-from pai.r4_recovery_evidence import evidence_window_is_current
+from pai.r4_recovery_evidence import evidence_window_is_current, source_bound_enabled
 from pai.r4_prior_execution_reviews import ApprovalBinding, latest_safe_review
 
 
 RECOVERY_APPROVAL_ACTION = "r4.recovery.approve"
+
+
+@dataclass(frozen=True)
+class RecoverySourceStamp:
+    plan_definition_digest: str
+    policy_approval_id: str
+    execution_evidence_ref: str
 
 
 @dataclass(frozen=True)
@@ -40,6 +47,7 @@ class ConfirmedRecoveryApproval:
     prior_execution_safe: bool
     attempt_limit: int
     prior_review_id: str | None = None
+    source_stamp: RecoverySourceStamp | None = None
 
 
 # Required, authenticated and read-only. A lookup miss, wrong scope or
@@ -71,7 +79,8 @@ def record_recovery_approval(
             conn.execute("ROLLBACK")
             return False
         if (
-            grant.approval_id != approval_id or grant.action != RECOVERY_APPROVAL_ACTION
+            source_bound_enabled(conn) != (grant.source_stamp is not None)
+            or grant.approval_id != approval_id or grant.action != RECOVERY_APPROVAL_ACTION
             or not _nonempty(grant.approved_by, grant.job_id, grant.plan_id, grant.recovery_record_id)
             or any(type(value) is not int or value < 0 for value in (
                 grant.job_version, grant.lifecycle_version, grant.aggregate_input_version, grant.attempt_limit,
@@ -134,6 +143,20 @@ def record_recovery_approval(
         if grant.prior_review_id is not None:
             conn.execute("INSERT INTO r4_recovery_review_links(approval_id,review_id) VALUES (?,?)",
                          (grant.approval_id, grant.prior_review_id))
+        if grant.source_stamp is not None:
+            stamp = grant.source_stamp
+            if (not isinstance(stamp, RecoverySourceStamp) or not grant.prior_review_id
+                    or not _nonempty(stamp.plan_definition_digest, stamp.policy_approval_id,
+                                     stamp.execution_evidence_ref)):
+                conn.execute("ROLLBACK")
+                return False
+            conn.execute(
+                """INSERT INTO r4_recovery_source_links
+                   (approval_id,plan_definition_digest,policy_approval_id,execution_evidence_ref)
+                   VALUES (?,?,?,?)""",
+                (grant.approval_id, stamp.plan_definition_digest, stamp.policy_approval_id,
+                 stamp.execution_evidence_ref),
+            )
         audit_data = {
             "approval_id": grant.approval_id,
             "recovery_record_id": grant.recovery_record_id,

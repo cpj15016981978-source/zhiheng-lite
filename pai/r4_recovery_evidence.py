@@ -8,6 +8,7 @@ changes. A legacy Job approval or a transient web token is not an R4 approval.
 from __future__ import annotations
 
 import sqlite3
+from typing import Callable
 
 from pai.r4_plan_contract import parse_utc_ms
 from pai.r4_prior_execution_reviews import ApprovalBinding, latest_safe_review
@@ -73,8 +74,15 @@ def evidence_window_is_current(approved: str, approval_end: str, checked: str, e
     )
 
 
+def source_bound_enabled(conn: sqlite3.Connection) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='r4_recovery_source_links'"
+    ).fetchone() is not None
+
+
 def read_recovery_evidence(
     conn: sqlite3.Connection, request: RecoveryRequest, *, require_prior_review: bool = False,
+    verify_source_binding: Callable[[sqlite3.Connection, RecoveryRequest], bool] | None = None,
 ) -> VerifiedRecovery | None:
     """Fail closed if evidence is missing, stale, revoked or not for this Job.
 
@@ -83,6 +91,10 @@ def read_recovery_evidence(
     """
     if not conn.in_transaction:
         raise ValueError("read recovery evidence inside the recovery transaction")
+    # Installing the strict schema is an opt-in cutover for this database.
+    # Do not let another reader downgrade an approval, even if a link is missing.
+    if source_bound_enabled(conn) != (verify_source_binding is not None):
+        return None
     row = conn.execute(
         """SELECT e.recovery_record_id,e.approved_by,e.approved_at,e.approval_expires_at,
                   e.checked_at,e.evidence_expires_at,e.dependency_ok,e.deadline_ok,
@@ -120,6 +132,12 @@ def read_recovery_evidence(
     )
     if not _prior_review_is_current(conn, request, now, required=require_prior_review):
         return None
+    if verify_source_binding is not None:
+        if not ready or verify_source_binding(conn, request) is not True:
+            return None
+        final_now = conn.execute("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')").fetchone()[0]
+        if not evidence_window_is_current(approved, approval_end, checked, evidence_end, final_now):
+            return None
     return VerifiedRecovery(record_id, authorized=True, record_valid=True, ready_after_recovery=ready)
 
 
@@ -147,5 +165,5 @@ def _prior_review_is_current(
 def read_review_bound_recovery_evidence(
     conn: sqlite3.Connection, request: RecoveryRequest,
 ) -> VerifiedRecovery | None:
-    """Production adapter: never accept an unlinked approval."""
+    """Review-bound legacy adapter; never handles the strict source-bound schema."""
     return read_recovery_evidence(conn, request, require_prior_review=True)

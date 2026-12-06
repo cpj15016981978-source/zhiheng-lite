@@ -15,7 +15,7 @@ import uuid
 
 from pai.r4_plan_contract import parse_utc_ms
 from pai.r4_recovery_approval import (
-    ConfirmedRecoveryApproval, RECOVERY_APPROVAL_ACTION, record_recovery_approval,
+    ConfirmedRecoveryApproval, RECOVERY_APPROVAL_ACTION, ResolveConfirmedApproval, record_recovery_approval,
 )
 
 
@@ -44,6 +44,7 @@ class ApprovalIngress:
     authenticated_operator: Callable[[object], str | None]
     assess_recovery: Callable[[sqlite3.Connection, ApprovalBinding, str], RecoveryAssessment | None]
     reauthenticate_operator: Callable[[str, str, str], bool] | None = None
+    write_approval: Callable[[sqlite3.Connection, str, ResolveConfirmedApproval], bool] = record_recovery_approval
 
     def approve(
         self,
@@ -115,7 +116,7 @@ class ApprovalIngress:
             )
 
         with closing(self.connect()) as conn:
-            if not record_recovery_approval(conn, approval_id, resolve):
+            if not self.write_approval(conn, approval_id, resolve):
                 return 409, {"ok": False, "error": "身份、版本或恢复证据已变化，未写入审批"}
         return 201, {"ok": True, "approval_id": approval_id}
 
