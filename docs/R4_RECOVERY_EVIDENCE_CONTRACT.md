@@ -35,3 +35,17 @@
 | EP-07 | 并发消费同一审批，或审计/收据写入失败 | 至多一次成功；失败事务不留下部分迁移、消费记录或执行副作用。 |
 
 **进入实现的下一门槛：** 先复核四类实际来源的所有者、版本和失效规则，再批准独立 R4 分支上的实现与隔离测试。正式启用仍需通过 Windows 实机、真实来源接入验证与运行入口授权；本稿不授予任何一项。
+
+
+## 4. 四类权威来源核查（2026-12-06，只读）
+
+核查提交：`b0ee096fb6f71b39e7f30d69f71c7ac555d673e9`。以下结论仅适用于该分支；未读取真实数据库，未运行 Windows。分支的 53 项 R4 本地测试在 Linux 均通过，只证明现有隔离行为。
+
+| 证据 | 代码落点 | 结论 |
+| --- | --- | --- |
+| 完整依赖图 | [pai/unified.py:816–844](https://github.com/cpj15016981978-source/zhiheng-lite/blob/b0ee096fb6f71b39e7f30d69f71c7ac555d673e9/pai/unified.py#L816-L844)；[pai/job_runner.py:385–397](https://github.com/cpj15016981978-source/zhiheng-lite/blob/b0ee096fb6f71b39e7f30d69f71c7ac555d673e9/pai/job_runner.py#L385-L397) | **未具备。** 协调器内存里存在多依赖列表，但写入每个 Job 时压成一个 `dep`，Plan 只保存展示步骤；既有行无法反推被丢弃的边。第一步应给显式登记的新 R4 Plan 写入完整定义，不能回填旧计划或假定无依赖。 |
+| Plan 截止 | [pai/job_runner.py:59–109](https://github.com/cpj15016981978-source/zhiheng-lite/blob/b0ee096fb6f71b39e7f30d69f71c7ac555d673e9/pai/job_runner.py#L59-L109)；[pai/r4_sqlite_store.py:21–32](https://github.com/cpj15016981978-source/zhiheng-lite/blob/b0ee096fb6f71b39e7f30d69f71c7ac555d673e9/pai/r4_sqlite_store.py#L21-L32) | **未具备。** `expires_at` 属于 Job；Plan 与版本旁表没有权威截止字段。应由 Plan Store 在登记时明确保存并随定义变更推进版本。 |
+| R4 尝试上限 | [pai/job_runner.py:315–336](https://github.com/cpj15016981978-source/zhiheng-lite/blob/b0ee096fb6f71b39e7f30d69f71c7ac555d673e9/pai/job_runner.py#L315-L336)；[pai/job_worker.py:363–372](https://github.com/cpj15016981978-source/zhiheng-lite/blob/b0ee096fb6f71b39e7f30d69f71c7ac555d673e9/pai/job_worker.py#L363-L372)；[pai/task_ledger.py:250–266](https://github.com/cpj15016981978-source/zhiheng-lite/blob/b0ee096fb6f71b39e7f30d69f71c7ac555d673e9/pai/task_ledger.py#L250-L266) | **部分具备。** Job Store 有计数，没有经批准的 R4 策略版本。旧 Worker 选择条件与旧失败路径都用默认 3，TaskLedger 的上限属于业务任务；两者都不能挪作 R4 策略。若旧 Job 因达上限才 failed，不能通过重置计数或擅自提高上限让它可恢复。 |
+| 上次执行副作用 | [pai/job_worker.py:389–429](https://github.com/cpj15016981978-source/zhiheng-lite/blob/b0ee096fb6f71b39e7f30d69f71c7ac555d673e9/pai/job_worker.py#L389-L429)；[pai/r4_prior_execution_reviews.py:67–131](https://github.com/cpj15016981978-source/zhiheng-lite/blob/b0ee096fb6f71b39e7f30d69f71c7ac555d673e9/pai/r4_prior_execution_reviews.py#L67-L131) | **部分具备。** Worker 记录认领、执行结果与错误，动作在事务外，可能先产生副作用再失败；这些行不是副作用安全证明。人工核验表能绑定新版核验，但正式的执行记录代次、可验证证据及写入方尚未接通。 |
+
+生产入口仍需显式注入可信证明提供器；当前分支未找到运行路径调用 `build_windows_approval_ingress` 或构造并装配正式 `RecoveryReadiness`。下一批建议先做独立 R4 计划定义模块（显式登记、完整依赖图、截止值、版本化策略引用、审批消费前重核），使用临时 SQLite 验证 EP-02/03/04/06；不接旧 Plan/Worker 写路径，不运行迁移。正式副作用证据没有来源时，端到端恢复仍须拒绝。
