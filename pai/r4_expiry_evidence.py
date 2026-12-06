@@ -7,6 +7,9 @@ This module does not stop, poll, or authorize a real Worker.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import timedelta
+import hashlib
+import json
 import sqlite3
 from typing import Callable
 
@@ -15,7 +18,9 @@ from pai.r4_expiry_finalization import (
     finalize_expired_plan,
 )
 from pai.r4_plan_contract import parse_utc_ms
-from pai.r4_plan_expiry import _clock
+from pai.r4_plan_expiry import _clock, _utc
+
+_SETTLEMENT_ISSUER = "r4.worker-settlement"
 
 
 @dataclass(frozen=True)
@@ -113,7 +118,12 @@ def _consistent_outcome(outcome, t, current):
 
 
 def append_expiry_stop_event(conn: sqlite3.Connection, event_id: str, verify: ResolveStopEvent) -> bool:
-    """Authenticate an event and persist it only for the current cancellation."""
+    """Authenticate an external event and persist it for the current cancellation."""
+    return _append_stop_event(conn, event_id, verify, settlement_issuer=False)
+
+
+def _append_stop_event(conn, event_id, verify, *, settlement_issuer):
+    """The built-in issuer namespace cannot be claimed by external callbacks."""
     if not _match(event_id):
         return False
     with _write(conn):
@@ -122,6 +132,7 @@ def append_expiry_stop_event(conn: sqlite3.Connection, event_id: str, verify: Re
         e = verify(conn, event_id)
         if (not isinstance(e, AuthorizedStopEvent) or e.event_id != event_id or not _target_shape(e.target)
                 or not _match(e.issuer_ref) or not _match(e.artifact_digest, _DIGEST)
+                or (e.issuer_ref == _SETTLEMENT_ISSUER) != settlement_issuer
                 or not isinstance(e.outcome, str) or e.outcome not in _STOP_OUTCOMES | {"revoked"}):
             return False
         now_text, now = _clock(conn)
@@ -170,9 +181,78 @@ def read_expiry_stop_evidence(conn: sqlite3.Connection, target: StopTarget) -> V
             or current is None or (intent_at := parse_utc_ms(current[2])) is None
             or seen < intent_at or not _consistent_outcome(outcome, target, current)):
         return None
+    if issuer == _SETTLEMENT_ISSUER and _settlement_evidence(conn, target, now) != (outcome, digest):
+        return None
     return VerifiedStop(target, outcome, issuer, digest, until)
 
 
 def finalize_expiry_from_evidence(conn: sqlite3.Connection, candidate_id: int) -> bool:
     """Opt-in closeout against authenticated, committed receipts only."""
     return finalize_expired_plan(conn, candidate_id, read_expiry_stop_evidence)
+
+
+def _settlement_evidence(conn, t, now):
+    if t.status != "failed" or t.execution_id is None:
+        return None
+    row = conn.execute("""
+        SELECT x.claimed_at,x.dispatch_intent_at,x.settled_at,s.authorization_id,s.outcome,
+               s.issuer_ref,s.artifact_digest,x.lifecycle_version,x.aggregate_input_version
+        FROM r4_worker_executions x
+        JOIN r4_worker_settlements s ON s.execution_id=x.execution_id AND s.settled_at=x.settled_at
+        WHERE x.job_id=? AND x.plan_id=? AND x.execution_id=? AND x.generation=?
+          AND x.job_version+1=? AND s.settled_job_version=? AND x.lifecycle_version<?
+          AND x.aggregate_input_version<?
+          AND NOT EXISTS (
+            SELECT 1 FROM r4_worker_executions y
+            LEFT JOIN r4_worker_settlements sy ON sy.execution_id=y.execution_id AND sy.settled_at=y.settled_at
+            WHERE y.job_id=x.job_id AND (y.generation>x.generation OR y.plan_id!=x.plan_id
+                OR (y.generation<x.generation AND (sy.execution_id IS NULL
+                    OR sy.outcome NOT IN ('completed','not_dispatched','failed_effects_cleared'))))
+          )
+    """, (t.job_id, t.plan_id, t.execution_id, t.generation, t.job_version, t.job_version,
+          t.lifecycle_version, t.aggregate_input_version)).fetchone()
+    if row is None:
+        return None
+    claimed, dispatch, settled, authorization, outcome, issuer, artifact, _, _ = row
+    start, intent, end = map(parse_utc_ms, (claimed, dispatch, settled))
+    if (start is None or end is None or not start <= end <= now
+            or not _match(authorization) or not _match(issuer) or not _match(artifact, _DIGEST)):
+        return None
+    if outcome == "not_dispatched" and dispatch is None:
+        disposition = "not_dispatched"
+    elif outcome == "failed_effects_cleared" and intent is not None and start <= intent <= end:
+        disposition = "stopped_effects_resolved"
+    else:
+        return None
+    scoped = ["r4-expiry-worker-settlement-v1", *_target_values(t), *row]
+    digest = hashlib.sha256(json.dumps(scoped, separators=(",", ":")).encode("utf-8")).hexdigest()
+    return disposition, digest
+
+
+def issue_expiry_stop_from_settlement(
+    conn: sqlite3.Connection, event_id: str, target: StopTarget, *, validity_seconds: int,
+) -> bool:
+    """Mint a receipt only from current, committed R4 Worker settlement evidence.
+
+    This does not attest a live execution, and cannot override another authority
+    or a withdrawal. Active or untracked work still requires independent proof.
+    """
+    if not _target_shape(target) or type(validity_seconds) is not int or not 1 <= validity_seconds <= 300:
+        return False
+
+    def verify(db, key):
+        head = _head(db, target)
+        if head is not None and (head[9] == "revoked" or head[10] != _SETTLEMENT_ISSUER):
+            return None
+        now_text, now = _clock(db)
+        evidence = _settlement_evidence(db, target, now)
+        if evidence is None:
+            return None
+        outcome, digest = evidence
+        try:
+            until = _utc(now + timedelta(seconds=validity_seconds))
+        except OverflowError:
+            return None
+        return AuthorizedStopEvent(key, target, _SETTLEMENT_ISSUER, outcome, digest, now_text, until)
+
+    return _append_stop_event(conn, event_id, verify, settlement_issuer=True)
