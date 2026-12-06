@@ -53,7 +53,10 @@ def observe_async(prompt, cloud_answer, local_fn):
 
     def run():
         try:
-            local_answer = local_fn(prompt)
+            from pai import model_gateway as MG
+            with MG.model_priority("background"):
+                with MG.model_slot():
+                    local_answer = local_fn(prompt)
             a, b = _norm(local_answer), _norm(cloud_answer)
             _append({"event": "shadow", "ok": True,
                      "agree": bool(a) and a == b,

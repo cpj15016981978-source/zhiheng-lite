@@ -6,7 +6,7 @@
   const $ = (id) => document.getElementById(id);
   const STORE = "chuixue.sessions.v1";
   const MAX_SESSIONS = 20;
-  const state = { sessions: [], activeId: null, sending: false, health: null, historyFilter: "all" };
+  const state = { sessions: [], activeId: null, activeRequests: 0, health: null, historyFilter: "all" };
 
   function el(tag, cls, text) {
     const n = document.createElement(tag);
@@ -104,7 +104,7 @@
       b.appendChild(el("span", "session-title", s.title || "新会话"));
       b.appendChild(el("span", "session-meta", fmtTime(s.updatedAt) + " · " + s.messages.length + " 条"));
       b.addEventListener("click", () => {
-        if (state.sending) return;
+        if (state.activeRequests > 0) return;
         state.activeId = s.id;
         save();
         renderSessions();
@@ -115,7 +115,7 @@
       ren.type = "button";
       ren.title = "重命名";
       ren.addEventListener("click", () => {
-        if (state.sending) return;
+        if (state.activeRequests > 0) return;
         const name = window.prompt("会话名称", s.title || "新会话");
         if (name === null) return;
         const t = String(name).trim();
@@ -129,7 +129,7 @@
       del.type = "button";
       del.title = "删除会话";
       del.addEventListener("click", () => {
-        if (state.sending) return;
+        if (state.activeRequests > 0) return;
         if (!window.confirm("删除「" + (s.title || "新会话") + "」？只删本机记录。")) return;
         state.sessions = state.sessions.filter((x) => x.id !== s.id);
         if (!state.sessions.length) {
@@ -259,14 +259,13 @@
   }
 
   async function send() {
-    if (state.sending) return;
     const input = $("input");
     const text = input.value.trim();
     if (!text) return;
     input.value = "";
-    state.sending = true;
-    $("send").disabled = true;
-    setStatus("streaming", "busy");
+    state.activeRequests += 1;
+    $("send").disabled = false;
+    setStatus("处理中 " + state.activeRequests + " 条", "busy");
     add("user", text);
 
     const s = ensureSession();
@@ -278,13 +277,14 @@
     function finish(err) {
       if (finished) return;
       finished = true;
-      state.sending = false;
+      state.activeRequests = Math.max(0, state.activeRequests - 1);
       $("send").disabled = false;
       if (err) {
         assistant.text = "出错了：" + err;
         setStatus("error", "bad");
       } else {
-        setStatus("idle");
+        setStatus(state.activeRequests ? "处理中 " + state.activeRequests + " 条" : "idle",
+                  state.activeRequests ? "busy" : "");
       }
       s.updatedAt = now();
       save();
@@ -480,7 +480,7 @@
   }
 
   function newSession() {
-    if (state.sending) return;
+    if (state.activeRequests > 0) return;
     const s = { id: uid(), title: "新会话", createdAt: now(), updatedAt: now(), messages: [] };
     state.sessions.unshift(s);
     state.sessions = state.sessions.slice(0, MAX_SESSIONS);

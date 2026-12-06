@@ -112,7 +112,8 @@ def _complete(prompt, models=None, on_delta=None, on_reasoning=None):
         if LM.enabled():
             t0 = time.time()
             try:
-                text = LM.complete(prompt, on_delta=on_delta)
+                with M10.model_slot():
+                    text = LM.complete(prompt, on_delta=on_delta)
                 outs = [{"model_id": "ollama:" + LM.model_name(),
                          "model": LM.model_name(), "output": text,
                          "cost": 0.0, "priced": True, "tokens": 0,
@@ -1221,7 +1222,8 @@ class Orchestrator:
             except M10.ModelGatewayError as e:
                 if LM.enabled():
                     try:
-                        txt = LM.complete(prompt)
+                        with M10.model_slot():
+                            txt = LM.complete(prompt)
                         outs = [{"model_id": "local:" + LM.model_name(),
                                  "model": LM.model_name(), "output": txt,
                                  "cost": 0.0, "tokens": 0, "priced": True,
