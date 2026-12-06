@@ -81,6 +81,35 @@ def _canonical_graph(edges: dict[str, tuple[str, ...]]) -> str:
                       sort_keys=True, separators=(",", ":"))
 
 
+def _read_graph_and_digest(
+    plan_id: str, deadline: str, policy: str, graph_json: str,
+) -> tuple[dict[str, tuple[str, ...]], str] | None:
+    try:
+        raw = json.loads(graph_json)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    if not isinstance(raw, dict) or any(not isinstance(v, list) for v in raw.values()):
+        return None
+    edges = _edges(PlanDefinition(plan_id, deadline, policy,
+                                  tuple(JobDependencies(job, tuple(parents)) for job, parents in raw.items())))
+    if edges is None or _canonical_graph(edges) != graph_json:
+        return None
+    canonical = json.dumps([plan_id, deadline, policy, graph_json], separators=(",", ":"))
+    return edges, hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def registered_plan_definition_digest(conn: sqlite3.Connection, plan_id: str, revision: str) -> str | None:
+    """Identify the exact registered graph and policy reference before approval."""
+    if not conn.in_transaction:
+        raise ValueError("read the Plan definition inside the caller's transaction")
+    row = conn.execute(
+        "SELECT deadline_at,attempt_policy_revision,graph_json FROM r4_plan_definitions "
+        "WHERE plan_id=? AND attempt_policy_revision=?", (plan_id, revision),
+    ).fetchone()
+    data = _read_graph_and_digest(plan_id, *row) if row is not None else None
+    return data[1] if data is not None else None
+
+
 def prepare_plan_definition_schema(conn: sqlite3.Connection) -> None:
     """Explicit additive setup; does not open a connection or mutate live rows."""
     if conn.in_transaction:
@@ -147,16 +176,10 @@ def read_plan_gate_evidence(conn: sqlite3.Connection, binding: ApprovalBinding) 
     end, now = parse_utc_ms(deadline), parse_utc_ms(db_now)
     if end is None or now is None or end <= now:
         return None
-    try:
-        raw = json.loads(graph_json)
-    except (ValueError, TypeError, RecursionError):
+    parsed = _read_graph_and_digest(binding.plan_id, deadline, policy, graph_json)
+    if parsed is None:
         return None
-    if not isinstance(raw, dict) or any(not isinstance(v, list) for v in raw.values()):
-        return None
-    edges = _edges(PlanDefinition(binding.plan_id, deadline, policy,
-                                  tuple(JobDependencies(job, tuple(parents)) for job, parents in raw.items())))
-    if edges is None or _canonical_graph(edges) != graph_json:
-        return None
+    edges, digest = parsed
     jobs = dict(conn.execute("SELECT id,status FROM jobs WHERE plan_id=?", (binding.plan_id,)))
     if set(jobs) != set(edges) or binding.job_id not in edges:
         return None
@@ -170,6 +193,4 @@ def read_plan_gate_evidence(conn: sqlite3.Connection, binding: ApprovalBinding) 
             return None
         seen.add(predecessor)
         to_check.extend(edges[predecessor])
-    canonical = json.dumps([binding.plan_id, deadline, policy, graph_json], separators=(",", ":"))
-    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     return PlanGateEvidence(binding, digest, deadline, policy)
