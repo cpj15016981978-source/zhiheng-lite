@@ -137,7 +137,7 @@ def _pending_hold(proof, _binding, pending_reason, recovery_record_id) -> str:
     return "eligibility_hold"
 
 
-def _completion(conn: sqlite3.Connection, plan_id: str, job_id: str, version: int):
+def read_committed_completion(conn: sqlite3.Connection, plan_id: str, job_id: str, version: int):
     return conn.execute("""
         SELECT x.execution_id,s.settled_at FROM r4_worker_executions x
         JOIN r4_worker_settlements s ON s.execution_id=x.execution_id AND s.settled_at=x.settled_at
@@ -200,7 +200,7 @@ class PlanAggregator:
                                          req.lifecycle_version, req.aggregate_input_version)
                 proofs[job_id] = (self.read_pending_qualification(conn, binding), binding, reason, recovery_record_id)
             elif state == "done":
-                evidence = _completion(conn, req.plan_id, job_id, job_version)
+                evidence = read_committed_completion(conn, req.plan_id, job_id, job_version)
                 if evidence is not None:
                     completions[job_id] = tuple(evidence)
         now_text = conn.execute(f"SELECT {_NOW}").fetchone()[0]
