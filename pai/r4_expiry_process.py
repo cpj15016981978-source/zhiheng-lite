@@ -24,6 +24,7 @@ from pai.r4_plan_contract import parse_utc_ms
 from pai.r4_plan_expiry import _clock, _utc
 from pai.r4_worker_boundary import ExecutionTicket
 
+_START = b"START\n"
 _STOP = b"STOP\n"
 
 
@@ -72,6 +73,16 @@ class OwnedCooperativeProcess:
                 and target.lifecycle_version > t.binding.lifecycle_version
                 and target.aggregate_input_version > t.binding.aggregate_input_version
                 and target.job_version > t.binding.job_version)
+
+    def _start(self) -> bool:
+        """Release a newly launched child only after the Worker rechecks its fence."""
+        with self._lock:
+            if self._requested or self._process.poll() is not None or self._process.stdin.closed:
+                return False
+            try:
+                return os.write(self._fd, _START) == len(_START)
+            except OSError:
+                return False
 
     def _stop(self, timeout: float) -> int | None:
         with self._lock:

@@ -17,6 +17,7 @@ from pai import roi as ROI
 from pai import roi as ROI
 from pai import job_runner as JR
 from pai.r4_worker_boundary import WorkerBoundary, has_enrollment_table, is_enrolled
+from pai.r4_worker_process import WorkerProcessLauncher
 from pai import verifier as VF
 from pai import model_usage as MU
 from pai import model_gateway as M10
@@ -361,7 +362,7 @@ def stop_background():
     _STOP.set()
 
 
-def _run_r4_once(job_id, boundary):
+def _run_r4_once(job_id, boundary, launcher=None):
     # This route is never selected by the scheduler, CLI, or legacy API.
     with closing(JR._conn()) as c:
         ticket = boundary.claim(c, str(job_id))
@@ -385,6 +386,15 @@ def _run_r4_once(job_id, boundary):
     new_aid = str(job.get("agent_id") or "")
     if new_aid != aid or (new_aid and not AR.allowed(new_aid, "job:claim")):
         return {**waiting, "dispatch_intent": True, "error": "R4 agent authorization changed"}
+    if launcher is not None:
+        try:
+            with closing(JR._conn()) as c:
+                started = launcher.launch(c, ticket, job, boundary.allow_dispatch)
+        except Exception:
+            return {**waiting, "dispatch_intent": True, "error": "R4 managed launch must be reconciled"}
+        if not started:
+            return {**waiting, "dispatch_intent": True, "error": "R4 managed launch was not confirmed"}
+        return {**waiting, "dispatch_intent": True, "process_started": True}
     try:
         _execute(job)
     except Exception:
@@ -392,15 +402,16 @@ def _run_r4_once(job_id, boundary):
     return {**waiting, "dispatch_intent": True, "error": "R4 settlement is not configured"}
 
 
-def run_once(dry_run=True, job_id=None, *, r4_boundary=None):
+def run_once(dry_run=True, job_id=None, *, r4_boundary=None, r4_launcher=None):
     if not JR.enabled():
         raise RuntimeError("PAI_JOB_RUNNER 未开启")
     if not enabled():
         raise RuntimeError("PAI_JOB_WORKER 未开启")
-    if r4_boundary is not None:
-        if dry_run or not isinstance(r4_boundary, WorkerBoundary) or not job_id:
+    if r4_boundary is not None or r4_launcher is not None:
+        if (dry_run or not isinstance(r4_boundary, WorkerBoundary) or not job_id
+                or (r4_launcher is not None and not isinstance(r4_launcher, WorkerProcessLauncher))):
             return {"ok": False, "claimed": 0, "mode": "r4", "error": "R4 requires an explicit Job and authorizers"}
-        return _run_r4_once(job_id, r4_boundary)
+        return _run_r4_once(job_id, r4_boundary, r4_launcher)
     with closing(JR._conn()) as c, c:
         where = ("status='pending'" if dry_run else
                  "status='pending' AND approved=1 AND attempts < 3 "
