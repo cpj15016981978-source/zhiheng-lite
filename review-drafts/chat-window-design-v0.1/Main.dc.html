@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>知衡对话窗口</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&amp;display=swap">
+<style>
+body{margin:0}
+button{font-family:inherit}
+</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; display: flex; background: #F4F5F7; color: #16181D; font-family: 'Noto Sans SC', system-ui, sans-serif; font-size: 14px; line-height: 1.6; overflow: hidden">
+
+<!-- 左侧：会话列表 -->
+<nav aria-label="会话列表" style="width: 264px; flex: none; box-sizing: border-box; background: #ECEEF1; border-right: 1px solid #DDE0E5; display: flex; flex-direction: column; padding: 16px 12px; gap: 16px">
+<div style="display: flex; align-items: center; justify-content: space-between; padding: 0 6px">
+<div style="font-size: 18px; font-weight: 700; letter-spacing: 1px">知衡</div>
+<div style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #14532D; background: #DCFCE7; border-radius: 999px; padding: 2px 10px">
+<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V8a4 4 0 0 1 8 0v3"></path></svg>
+本地运行
+</div>
+</div>
+<button style="display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 14px; border: 1px solid #CDD1D8; border-radius: 10px; background: #FFFFFF; color: #16181D; font-size: 14px; font-weight: 500; cursor: pointer">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
+新对话
+</button>
+<div style="display: flex; flex-direction: column; gap: 2px; flex: 1; min-height: 0; overflow: hidden">
+<div style="font-size: 12px; color: #4B5260; padding: 4px 8px">今天</div>
+<a href="#" style="display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; box-sizing: border-box; padding: 0 10px; border-radius: 8px; background: #FFFFFF; color: #16181D; text-decoration: none; font-weight: 500; box-shadow: 0 0 0 1px #D5D9DF">
+<span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">R4 沙箱一键包核对</span>
+<span style="flex: none; width: 8px; height: 8px; border-radius: 50%; background: #B45309" title="有待审批"></span>
+</a>
+<a href="#" style="display: flex; align-items: center; min-height: 44px; box-sizing: border-box; padding: 0 10px; border-radius: 8px; color: #2A2F38; text-decoration: none">
+<span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">Plan 聚合状态组合表评审</span>
+</a>
+<a href="#" style="display: flex; align-items: center; min-height: 44px; box-sizing: border-box; padding: 0 10px; border-radius: 8px; color: #2A2F38; text-decoration: none">
+<span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">只读审查技能 v0.1 评审</span>
+</a>
+<div style="font-size: 12px; color: #4B5260; padding: 12px 8px 4px">更早</div>
+<a href="#" style="display: flex; align-items: center; min-height: 44px; box-sizing: border-box; padding: 0 10px; border-radius: 8px; color: #2A2F38; text-decoration: none">
+<span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">HT-D04 审计事件契约</span>
+</a>
+</div>
+<div style="display: flex; flex-direction: column; gap: 4px; border-top: 1px solid #DDE0E5; padding-top: 12px">
+<a href="#" style="display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 10px; border-radius: 8px; color: #2A2F38; text-decoration: none">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"></path></svg>
+设置
+</a>
+</div>
+</nav>
+
+<!-- 中间：对话 -->
+<main style="flex: 1; min-width: 0; display: flex; flex-direction: column; background: #FFFFFF">
+<header style="display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 64px; flex: none; box-sizing: border-box; padding: 0 24px; border-bottom: 1px solid #E3E5EA">
+<div style="min-width: 0">
+<h1 style="margin: 0; font-size: 16px; font-weight: 700; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">R4 沙箱一键包核对</h1>
+<div style="font-size: 12px; color: #4B5260">本地模型 · 对话内容保存在本机</div>
+</div>
+<button style="display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 14px; border: 1px solid #CDD1D8; border-radius: 10px; background: #FFFFFF; color: #16181D; font-size: 14px; cursor: pointer">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M15 4v16"></path></svg>
+任务面板
+</button>
+</header>
+
+<div style="flex: 1; min-height: 0; overflow: hidden; display: flex; justify-content: center">
+<div style="width: 100%; max-width: 720px; box-sizing: border-box; padding: 28px 24px 12px; display: flex; flex-direction: column; gap: 24px">
+
+<!-- 用户消息 -->
+<div style="align-self: flex-end; max-width: 560px; background: #E6F2F0; color: #0B2F2B; border-radius: 16px 16px 4px 16px; padding: 10px 16px">
+把 R4 沙箱一键包核对一遍，只核对，不要跑验收。
+</div>
+
+<!-- 助手消息 -->
+<div style="display: flex; gap: 12px; align-items: flex-start">
+<div style="flex: none; width: 32px; height: 32px; border-radius: 10px; background: #16181D; color: #FFFFFF; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 14px" aria-hidden="true">衡</div>
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 14px">
+<div>已建好计划，共 4 步，前 2 步已完成。第 3 步要启动 Windows Sandbox，需要你批准后才会开始。</div>
+
+<!-- 计划卡片 -->
+<section aria-label="计划进度" style="border: 1px solid #DDE0E5; border-radius: 12px; overflow: hidden">
+<div style="display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; background: #F4F5F7; border-bottom: 1px solid #DDE0E5">
+<div style="font-weight: 700; font-size: 13px">计划 · 只核对，不跑验收</div>
+<div style="display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; color: #7C2D12; background: #FFEDD5; border-radius: 999px; padding: 1px 10px">
+<svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="4" width="5" height="16" rx="1"></rect><rect x="14" y="4" width="5" height="16" rx="1"></rect></svg>
+等待审批
+</div>
+</div>
+<div style="display: flex; flex-direction: column">
+<div style="display: flex; align-items: center; gap: 10px; padding: 9px 14px; border-bottom: 1px solid #ECEEF1">
+<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#166534" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M8 12.5l3 3 5-6"></path></svg>
+<span style="flex: 1">检查宿主机环境与虚拟化</span>
+<span style="font-size: 12px; color: #14532D">已完成</span>
+</div>
+<div style="display: flex; align-items: center; gap: 10px; padding: 9px 14px; border-bottom: 1px solid #ECEEF1">
+<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#166534" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M8 12.5l3 3 5-6"></path></svg>
+<span style="flex: 1">静态核对脚本与基线 SHA</span>
+<span style="font-size: 12px; color: #14532D">已完成</span>
+</div>
+<div style="display: flex; align-items: center; gap: 10px; padding: 9px 14px; border-bottom: 1px solid #ECEEF1; background: #FFFBF2">
+<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#9A3412" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M10 9v6M14 9v6"></path></svg>
+<span style="flex: 1; font-weight: 500">启动 Windows Sandbox 并读取 setup.log</span>
+<span style="font-size: 12px; color: #7C2D12">等待你批准</span>
+</div>
+<div style="display: flex; align-items: center; gap: 10px; padding: 9px 14px">
+<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#4B5260" stroke-width="2.2" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke-dasharray="3 3"></circle></svg>
+<span style="flex: 1; color: #2A2F38">汇总结果并回报</span>
+<span style="font-size: 12px; color: #4B5260">未开始</span>
+</div>
+</div>
+</section>
+
+<!-- 审批卡片 -->
+<section aria-label="审批请求" style="border: 1.5px solid #C2410C; border-radius: 12px; background: #FFFFFF; overflow: hidden">
+<div style="display: flex; align-items: center; gap: 8px; padding: 10px 14px; background: #FFEDD5; color: #7C2D12; font-weight: 700; font-size: 13px">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l9 16H3z"></path><path d="M12 10v4M12 17.5v.01"></path></svg>
+需要你批准：启动 Windows Sandbox
+</div>
+<div style="padding: 12px 14px; display: flex; flex-direction: column; gap: 8px">
+<div style="display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 4px 12px; font-size: 13px">
+<div style="color: #4B5260">将执行</div>
+<div>在隔离环境中运行 R4 一键包，等待安装完成后读取 setup.log。</div>
+<div style="color: #4B5260">不会执行</div>
+<div>不跑五步验收，不输入或记录任何密码，不改动仓库。</div>
+<div style="color: #4B5260">基线</div>
+<div style="font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; overflow-wrap: anywhere">1213fb00f596027b7bbe1956bea0ed35da9b7083</div>
+</div>
+<div style="display: flex; align-items: center; gap: 10px; margin-top: 6px; flex-wrap: wrap">
+<button style="height: 44px; padding: 0 20px; border: 0; border-radius: 10px; background: #0F766E; color: #FFFFFF; font-size: 14px; font-weight: 700; cursor: pointer">批准并启动</button>
+<button style="height: 44px; padding: 0 20px; border: 1px solid #B91C1C; border-radius: 10px; background: #FFFFFF; color: #991B1B; font-size: 14px; font-weight: 500; cursor: pointer">拒绝</button>
+<a href="#" style="font-size: 13px; color: #0F5C56; margin-left: auto">查看完整脚本差异</a>
+</div>
+<div style="font-size: 12px; color: #4B5260">批准人与时间会写入审计记录。</div>
+</div>
+</section>
+
+</div>
+</div>
+
+</div>
+</div>
+
+<!-- 输入区 -->
+<div style="flex: none; display: flex; justify-content: center; padding: 8px 24px 20px">
+<div style="width: 100%; max-width: 720px; box-sizing: border-box; border: 1px solid #BFC4CC; border-radius: 16px; background: #FFFFFF; padding: 10px 10px 8px 16px; display: flex; flex-direction: column; gap: 6px; box-shadow: 0 1px 2px rgba(22,24,29,0.06)">
+<textarea aria-label="给知衡发消息" placeholder="给知衡发消息，或输入 / 调用技能" rows="2" style="border: 0; outline: 0; resize: none; background: transparent; font-family: inherit; font-size: 14px; line-height: 1.6; color: #16181D; width: 100%; box-sizing: border-box; padding: 4px 0"></textarea>
+<div style="display: flex; align-items: center; gap: 6px">
+<button aria-label="添加附件" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; border: 0; border-radius: 10px; background: transparent; color: #2A2F38; cursor: pointer">
+<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.5l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l9-9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.8 1.8 0 0 1-2.6-2.6l8.3-8.3"></path></svg>
+</button>
+<button style="height: 44px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border: 0; border-radius: 10px; background: #F4F5F7; color: #2A2F38; font-size: 13px; cursor: pointer">
+<span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #166534" aria-hidden="true"></span>
+本地模型
+<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg>
+</button>
+<button style="height: 44px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border: 0; border-radius: 10px; background: #F4F5F7; color: #2A2F38; font-size: 13px; cursor: pointer">
+只读审查
+<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg>
+</button>
+<button aria-label="发送" style="margin-left: auto; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; border: 0; border-radius: 12px; background: {{accent}}; color: #FFFFFF; cursor: pointer">
+<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"></path></svg>
+</button>
+</div>
+</div>
+</div>
+</main>
+
+<!-- 右侧：任务面板 -->
+<aside aria-label="任务面板" style="width: 300px; flex: none; box-sizing: border-box; background: #F9FAFB; border-left: 1px solid #E3E5EA; padding: 20px 18px; display: flex; flex-direction: column; gap: 20px; overflow: hidden">
+<div>
+<div style="font-size: 12px; color: #4B5260; margin-bottom: 6px">当前任务</div>
+<div style="font-weight: 700; font-size: 15px; line-height: 1.4">R4 沙箱一键包核对</div>
+<div style="display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap">
+<span style="font-size: 12px; color: #7C2D12; background: #FFEDD5; border-radius: 999px; padding: 1px 10px; font-weight: 500">计划：等待审批</span>
+<span style="font-size: 12px; color: #2A2F38; background: #E8EAEE; border-radius: 999px; padding: 1px 10px">2 / 4 步完成</span>
+</div>
+</div>
+
+<div>
+<div style="font-size: 12px; color: #4B5260; margin-bottom: 8px">步骤</div>
+<div style="display: flex; flex-direction: column; gap: 8px; font-size: 13px">
+<div style="display: flex; justify-content: space-between; gap: 8px"><span>1 环境检查</span><span style="color: #14532D; font-weight: 500">已完成</span></div>
+<div style="display: flex; justify-content: space-between; gap: 8px"><span>2 静态核对</span><span style="color: #14532D; font-weight: 500">已完成</span></div>
+<div style="display: flex; justify-content: space-between; gap: 8px"><span>3 启动沙箱</span><span style="color: #7C2D12; font-weight: 500">等待审批</span></div>
+<div style="display: flex; justify-content: space-between; gap: 8px"><span>4 汇总回报</span><span style="color: #4B5260">未开始</span></div>
+</div>
+</div>
+
+<div style="flex: 1; min-height: 0; overflow: hidden">
+<div style="font-size: 12px; color: #4B5260; margin-bottom: 8px">最近事件</div>
+<div style="display: flex; flex-direction: column; font-size: 12px; line-height: 1.5">
+<div style="display: flex; gap: 10px; padding-bottom: 12px">
+<div style="flex: none; width: 8px; height: 8px; margin-top: 5px; border-radius: 50%; background: #9A3412"></div>
+<div><div style="font-weight: 500">步骤 3 请求审批</div><div style="color: #4B5260">19:42 · 系统</div></div>
+</div>
+<div style="display: flex; gap: 10px; padding-bottom: 12px">
+<div style="flex: none; width: 8px; height: 8px; margin-top: 5px; border-radius: 50%; background: #166534"></div>
+<div><div style="font-weight: 500">步骤 2 完成</div><div style="color: #4B5260">19:41 · worker</div></div>
+</div>
+<div style="display: flex; gap: 10px; padding-bottom: 12px">
+<div style="flex: none; width: 8px; height: 8px; margin-top: 5px; border-radius: 50%; background: #166534"></div>
+<div><div style="font-weight: 500">步骤 1 完成</div><div style="color: #4B5260">19:40 · worker</div></div>
+</div>
+</div>
+</div>
+
+<a href="#" style="display: flex; align-items: center; min-height: 44px; font-size: 13px; color: #0F5C56">查看完整审计记录</a>
+</aside>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#0F766E","options":["#0F766E","#1D4ED8","#6D28D9","#16181D"]},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() {
+return { accent: this.props.accent ?? '#0F766E' };
+}
+}
+</script>
+</body>
+</html>
