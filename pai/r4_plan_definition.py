@@ -45,11 +45,16 @@ def _id(value: object) -> bool:
 
 def _edges(definition: PlanDefinition) -> dict[str, tuple[str, ...]] | None:
     if (not _id(definition.plan_id) or not _id(definition.attempt_policy_revision)
-            or parse_utc_ms(definition.deadline_at) is None
-            or not isinstance(definition.graph, tuple) or not definition.graph):
+            or parse_utc_ms(definition.deadline_at) is None):
+        return None
+    return _validated_edges(definition.graph)
+
+
+def _validated_edges(graph: tuple[JobDependencies, ...]) -> dict[str, tuple[str, ...]] | None:
+    if not isinstance(graph, tuple) or not graph:
         return None
     edges: dict[str, tuple[str, ...]] = {}
-    for node in definition.graph:
+    for node in graph:
         if (not isinstance(node, JobDependencies) or not _id(node.job_id) or node.job_id in edges
                 or not isinstance(node.predecessors, tuple)
                 or not all(_id(parent) for parent in node.predecessors)
@@ -81,18 +86,25 @@ def _canonical_graph(edges: dict[str, tuple[str, ...]]) -> str:
                       sort_keys=True, separators=(",", ":"))
 
 
-def _read_graph_and_digest(
-    plan_id: str, deadline: str, policy: str, graph_json: str,
-) -> tuple[dict[str, tuple[str, ...]], str] | None:
+def decode_registered_graph(graph_json: str) -> dict[str, tuple[str, ...]] | None:
+    """Read only a complete, canonical, acyclic Plan graph."""
     try:
         raw = json.loads(graph_json)
     except (ValueError, TypeError, RecursionError):
         return None
     if not isinstance(raw, dict) or any(not isinstance(v, list) for v in raw.values()):
         return None
-    edges = _edges(PlanDefinition(plan_id, deadline, policy,
-                                  tuple(JobDependencies(job, tuple(parents)) for job, parents in raw.items())))
-    if edges is None or _canonical_graph(edges) != graph_json:
+    edges = _validated_edges(tuple(JobDependencies(job, tuple(parents)) for job, parents in raw.items()))
+    return edges if edges is not None and _canonical_graph(edges) == graph_json else None
+
+
+def _read_graph_and_digest(
+    plan_id: str, deadline: str, policy: str, graph_json: str,
+) -> tuple[dict[str, tuple[str, ...]], str] | None:
+    if not _id(plan_id) or not _id(policy) or parse_utc_ms(deadline) is None:
+        return None
+    edges = decode_registered_graph(graph_json)
+    if edges is None:
         return None
     canonical = json.dumps([plan_id, deadline, policy, graph_json], separators=(",", ":"))
     return edges, hashlib.sha256(canonical.encode("utf-8")).hexdigest()

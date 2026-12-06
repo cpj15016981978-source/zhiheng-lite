@@ -8,6 +8,7 @@ import sqlite3
 from typing import Callable
 
 from pai.r4_execution_evidence import LatestExecution
+from pai.r4_plan_aggregation import AggregateRequest, PlanAggregator, aggregation_enabled
 from pai.r4_plan_contract import parse_utc_ms
 from pai.r4_prior_execution_reviews import ApprovalBinding
 from pai.r4_worker_boundary import ExecutionTicket
@@ -93,7 +94,10 @@ def _valid(grant: AuthorizedSettlement, authorization_id: str, now_text: str) ->
     )
 
 
-def settle_verified_execution(conn: sqlite3.Connection, authorization_id: str, resolve: ResolveSettlement) -> bool:
+def settle_verified_execution(
+    conn: sqlite3.Connection, authorization_id: str, resolve: ResolveSettlement,
+    *, aggregator: PlanAggregator | None = None,
+) -> bool:
     """Fence this generation, store the result and advance the Job atomically.
 
     The trusted resolver must independently verify the scoped authorization,
@@ -107,6 +111,8 @@ def settle_verified_execution(conn: sqlite3.Connection, authorization_id: str, r
         return False
     with conn:
         conn.execute("BEGIN IMMEDIATE")
+        if aggregation_enabled(conn) != (aggregator is not None):
+            return False
         if conn.execute("SELECT 1 FROM r4_worker_settlements WHERE authorization_id=?", (authorization_id,)).fetchone():
             return False
         grant = resolve(conn, authorization_id)
@@ -169,6 +175,11 @@ def settle_verified_execution(conn: sqlite3.Connection, authorization_id: str, r
             INSERT INTO job_events(job_id,type,payload,at) VALUES (?, 'r4_execution_settled', ?, ?)
         """, (b.job_id, json.dumps({"execution_id": t.execution_id, "generation": t.generation,
                                    "outcome": grant.outcome, "attempts": updated_attempts}), now_text))
+        if aggregator is not None:
+            request = AggregateRequest(b.plan_id, b.lifecycle_version, b.aggregate_input_version + 1,
+                                       "worker_settlement", authorization_id)
+            if aggregator.apply(conn, request) is None:
+                raise RuntimeError("R4 settlement aggregation could not be verified")
         return True
 
 

@@ -12,6 +12,7 @@ import sqlite3
 from typing import Callable
 from uuid import uuid4
 
+from pai.r4_plan_aggregation import AggregateRequest, PlanAggregator, aggregation_enabled
 from pai.r4_plan_contract import parse_utc_ms
 from pai.r4_prior_execution_reviews import ApprovalBinding
 
@@ -74,6 +75,7 @@ def _deadline_current(conn: sqlite3.Connection, deadline: str) -> bool:
 class WorkerBoundary:
     allow_claim: Callable[[sqlite3.Connection, ApprovalBinding], bool]
     allow_dispatch: Callable[[sqlite3.Connection, ExecutionTicket], bool]
+    aggregator: PlanAggregator | None = None
 
     def claim(self, conn: sqlite3.Connection, job_id: str) -> ExecutionTicket | None:
         """Persist generation, audit and running state in one transaction."""
@@ -81,6 +83,8 @@ class WorkerBoundary:
             raise ValueError("Worker claim owns its transaction")
         with conn:
             conn.execute("BEGIN IMMEDIATE")
+            if aggregation_enabled(conn) != (self.aggregator is not None):
+                return None
             row = conn.execute("""
                 SELECT j.plan_id,jv.job_version,pv.lifecycle_version,pv.aggregate_input_version,
                        jv.pending_reason,j.attempts,d.deadline_at
@@ -143,6 +147,10 @@ class WorkerBoundary:
             """, (job_id, generation, ticket.execution_id, plan_id, job_version + 1, life, aggregate + 1))
             _audit(conn, previous, "r4_execution_claimed",
                    {"execution_id": ticket.execution_id, "generation": ticket.generation})
+            if self.aggregator is not None:
+                request = AggregateRequest(plan_id, life, aggregate + 1, "worker_claim", ticket.execution_id)
+                if self.aggregator.apply(conn, request) is None:
+                    raise RuntimeError("R4 claim aggregation could not be verified")
             return ticket
 
     def record_dispatch_intent(self, conn: sqlite3.Connection, ticket: ExecutionTicket) -> sqlite3.Row | None:
