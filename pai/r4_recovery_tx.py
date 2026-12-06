@@ -32,12 +32,14 @@ class RecoveryRead:
     authorized: bool
     recovery_record_valid: bool
     ready_after_recovery: bool
+    recovery_record_id: str | None = None
 
 
 @dataclass(frozen=True)
 class RecoveryEvent:
     request: RecoveryRequest
     previous_attempts: int
+    recovery_record_id: str | None = None
 
 
 class RecoveryStore(Protocol):
@@ -106,7 +108,9 @@ def recover_job(conn: sqlite3.Connection, store: RecoveryStore, request: Recover
             raise RecoveryConflict("selected Job changed")
         if store.update_plan_and_aggregate_input(conn, before, decision.plan) is not True:
             raise RecoveryConflict("Plan or aggregate input changed")
-        store.append_recovery_event(conn, RecoveryEvent(request, before.job.attempts))
+        store.append_recovery_event(
+            conn, RecoveryEvent(request, before.job.attempts, before.recovery_record_id),
+        )
         conn.execute("COMMIT")
         return True
     except BaseException:
