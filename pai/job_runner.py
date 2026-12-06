@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 from pai import paths
+from pai.r4_worker_boundary import is_enrolled
 
 import datetime
 import json
@@ -229,6 +230,10 @@ def add_event(job_id, typ, payload=None):
 
 def _set(job_id, status, event, payload=None, result=None, error=None):
     with closing(_conn()) as c, c:
+        if status == "running":
+            c.execute("BEGIN IMMEDIATE")
+            if is_enrolled(c, job_id):
+                raise ValueError("R4 Job 需要专用认领入口")
         row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         if not row:
             raise KeyError(job_id)
@@ -279,6 +284,9 @@ def wait(job_id, reason=""):
 
 def resume(job_id, answer=""):
     with closing(_conn()) as c, c:
+        c.execute("BEGIN IMMEDIATE")
+        if is_enrolled(c, job_id):
+            raise ValueError("R4 Job 需要专用认领入口")
         row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         if not row:
             raise KeyError(job_id)

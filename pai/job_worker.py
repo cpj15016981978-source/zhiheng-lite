@@ -16,6 +16,7 @@ from pai import agent_registry as AR
 from pai import roi as ROI
 from pai import roi as ROI
 from pai import job_runner as JR
+from pai.r4_worker_boundary import WorkerBoundary, has_enrollment_table, is_enrolled
 from pai import verifier as VF
 from pai import model_usage as MU
 from pai import model_gateway as M10
@@ -360,15 +361,52 @@ def stop_background():
     _STOP.set()
 
 
-def run_once(dry_run=True, job_id=None):
+def _run_r4_once(job_id, boundary):
+    # This route is never selected by the scheduler, CLI, or legacy API.
+    with closing(JR._conn()) as c:
+        ticket = boundary.claim(c, str(job_id))
+    if ticket is None:
+        return {"ok": False, "claimed": 0, "mode": "r4", "error": "R4 claim denied"}
+
+    waiting = {"ok": False, "claimed": 1, "mode": "r4", "job_id": str(job_id),
+               "requires_reconciliation": True, "execution_id": ticket.execution_id}
+    initial = JR.get(job_id)
+    aid = str((initial or {}).get("agent_id") or "")
+    if not initial or (aid and not AR.allowed(aid, "job:claim")):
+        return {**waiting, "dispatch_intent": False, "error": "R4 agent authorization unavailable"}
+    with closing(JR._conn()) as c:
+        row = boundary.record_dispatch_intent(c, ticket)
+    if row is None:
+        return {**waiting, "dispatch_intent": False, "error": "R4 dispatch denied"}
+
+    # The committed intent precedes any external action. Even if the action
+    # returns, this slice has no authoritative settlement or retry policy hook.
+    job = JR._row(row)
+    new_aid = str(job.get("agent_id") or "")
+    if new_aid != aid or (new_aid and not AR.allowed(new_aid, "job:claim")):
+        return {**waiting, "dispatch_intent": True, "error": "R4 agent authorization changed"}
+    try:
+        _execute(job)
+    except Exception:
+        return {**waiting, "dispatch_intent": True, "error": "R4 dispatch outcome must be reconciled"}
+    return {**waiting, "dispatch_intent": True, "error": "R4 settlement is not configured"}
+
+
+def run_once(dry_run=True, job_id=None, *, r4_boundary=None):
     if not JR.enabled():
         raise RuntimeError("PAI_JOB_RUNNER 未开启")
     if not enabled():
         raise RuntimeError("PAI_JOB_WORKER 未开启")
+    if r4_boundary is not None:
+        if dry_run or not isinstance(r4_boundary, WorkerBoundary) or not job_id:
+            return {"ok": False, "claimed": 0, "mode": "r4", "error": "R4 requires an explicit Job and authorizers"}
+        return _run_r4_once(job_id, r4_boundary)
     with closing(JR._conn()) as c, c:
         where = ("status='pending'" if dry_run else
                  "status='pending' AND approved=1 AND attempts < 3 "
                  "AND (depends_on='' OR EXISTS(SELECT 1 FROM jobs p WHERE p.id=jobs.depends_on AND p.status='done'))")
+        if has_enrollment_table(c):
+            where += " AND NOT EXISTS (SELECT 1 FROM r4_job_versions v WHERE v.job_id=jobs.id)"
         if job_id:
             pool = "id=? AND " + where
             row = c.execute("SELECT * FROM jobs WHERE " + pool + " ORDER BY created_at LIMIT 1",
@@ -384,6 +422,10 @@ def run_once(dry_run=True, job_id=None):
             # 试运行只看计划，不改作业状态、不消耗批准
             JR._add(c, job["id"], "dry_run", p)
             return {"ok": True, "claimed": 1, "mode": "dry-run", "job_id": job["id"], "plan": p}
+        # Recheck enrollment under the same write lock as the legacy CAS.
+        c.execute("BEGIN IMMEDIATE")
+        if is_enrolled(c, job["id"]):
+            return {"ok": False, "claimed": 0, "error": "R4 Job 需要专用认领入口"}
         # 原子领活，避免两个 worker 同时拿同一条
         cur = c.execute("UPDATE jobs SET status='running', updated_at=? WHERE id=? AND status='pending' AND approved=1",
                         (_now(), job["id"]))
