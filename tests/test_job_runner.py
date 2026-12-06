@@ -175,7 +175,6 @@ class JobRunnerTest(unittest.TestCase):
         self.assertEqual(J.pending_instructions(job["id"]), [])
 
 
-undefined
 
     def test_corrupt_action_checkpoint_is_rejected(self):
         job = J.create("检查损坏检查点")
