@@ -77,7 +77,8 @@ class EligibilityAuthority:
     db_now: str
 
 
-def _parse_utc_ms(value: str | None) -> datetime | None:
+def parse_utc_ms(value: str | None) -> datetime | None:
+    """Parse the exact R4 UTC timestamp format; invalid values return None."""
     if not isinstance(value, str) or _UTC_MILLISECONDS.fullmatch(value) is None:
         return None
     try:
@@ -103,9 +104,9 @@ def snapshot_allows_ready(snapshot: EligibilitySnapshot | None, authority: Eligi
         != (authority.job_id, authority.snapshot_version, authority.context_version, authority.rule_version)
     ):
         return False
-    checked_at = _parse_utc_ms(snapshot.checked_at)
-    valid_until = _parse_utc_ms(snapshot.valid_until)
-    db_now = _parse_utc_ms(authority.db_now)
+    checked_at = parse_utc_ms(snapshot.checked_at)
+    valid_until = parse_utc_ms(snapshot.valid_until)
+    db_now = parse_utc_ms(authority.db_now)
     return (
         checked_at is not None
         and valid_until is not None
@@ -124,8 +125,8 @@ def passed_snapshot_for_commit(
     with compare-and-swap against the supplied authority, including an
     instantaneous validity check at write time; building it does not grant R.
     """
-    checked_at = _parse_utc_ms(authority.db_now)
-    end = _parse_utc_ms(valid_until)
+    checked_at = parse_utc_ms(authority.db_now)
+    end = parse_utc_ms(valid_until)
     if (
         not _version_key(authority.job_id, authority.snapshot_version, authority.context_version, authority.rule_version)
         or checked_at is None

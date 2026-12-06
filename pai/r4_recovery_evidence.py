@@ -1,0 +1,106 @@
+"""Read authoritative, version-bound manual-recovery evidence from jobs.db.
+
+This module deliberately has no approval issuer and no legacy import/backfill.
+A trusted producer must record the authorized recovery and matching gate
+verification in the same database, and invalidate the binding whenever a fact
+changes. A legacy Job approval or a transient web token is not an R4 approval.
+"""
+from __future__ import annotations
+
+import sqlite3
+
+from pai.r4_plan_contract import parse_utc_ms
+from pai.r4_recovery_tx import RecoveryRequest
+from pai.r4_sqlite_store import VerifiedRecovery
+
+
+_CREATE = """
+CREATE TABLE IF NOT EXISTS r4_recovery_evidence (
+    approval_id TEXT PRIMARY KEY NOT NULL,
+    recovery_record_id TEXT NOT NULL UNIQUE,
+    approved_by TEXT NOT NULL,
+    job_id TEXT NOT NULL REFERENCES r4_job_versions(job_id) ON DELETE CASCADE,
+    plan_id TEXT NOT NULL REFERENCES r4_plan_versions(plan_id) ON DELETE CASCADE,
+    job_version INTEGER NOT NULL CHECK (job_version >= 0),
+    lifecycle_version INTEGER NOT NULL CHECK (lifecycle_version >= 0),
+    aggregate_input_version INTEGER NOT NULL CHECK (aggregate_input_version >= 0),
+    approved_at TEXT NOT NULL,
+    approval_expires_at TEXT NOT NULL,
+    revoked_at TEXT,
+    checked_at TEXT NOT NULL,
+    evidence_expires_at TEXT NOT NULL,
+    dependency_ok INTEGER NOT NULL CHECK (dependency_ok IN (0, 1)),
+    deadline_ok INTEGER NOT NULL CHECK (deadline_ok IN (0, 1)),
+    prior_execution_safe INTEGER NOT NULL CHECK (prior_execution_safe IN (0, 1)),
+    attempt_limit INTEGER NOT NULL CHECK (attempt_limit >= 0)
+)
+"""
+
+
+def prepare_recovery_evidence_schema(conn: sqlite3.Connection) -> None:
+    """Explicit additive setup; never imports or manufactures approvals."""
+    if conn.in_transaction:
+        raise ValueError("evidence schema requires no active transaction")
+    if conn.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
+        raise ValueError("evidence schema requires SQLite foreign keys enabled")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("SELECT job_id, job_version FROM r4_job_versions LIMIT 0")
+        conn.execute("SELECT plan_id, lifecycle_version, aggregate_input_version FROM r4_plan_versions LIMIT 0")
+        conn.execute(_CREATE)
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def read_recovery_evidence(conn: sqlite3.Connection, request: RecoveryRequest) -> VerifiedRecovery | None:
+    """Fail closed if evidence is missing, stale, revoked or not for this Job.
+
+    Use as the evidence reader for SqliteRecoveryStore. All authority and time
+    values come from the recovery transaction, not from a Worker or a token.
+    """
+    if not conn.in_transaction:
+        raise ValueError("read recovery evidence inside the recovery transaction")
+    row = conn.execute(
+        """SELECT e.recovery_record_id,e.approved_by,e.approved_at,e.approval_expires_at,
+                  e.checked_at,e.evidence_expires_at,e.dependency_ok,e.deadline_ok,
+                  e.prior_execution_safe,e.attempt_limit,j.attempts,
+                  strftime('%Y-%m-%dT%H:%M:%fZ','now')
+           FROM r4_recovery_evidence AS e
+           JOIN jobs AS j ON j.id=e.job_id AND j.plan_id=e.plan_id
+           JOIN plans AS p ON p.id=e.plan_id
+           JOIN r4_job_versions AS jv ON jv.job_id=j.id AND jv.job_version=e.job_version
+           JOIN r4_plan_versions AS pv ON pv.plan_id=p.id
+             AND pv.lifecycle_version=e.lifecycle_version
+             AND pv.aggregate_input_version=e.aggregate_input_version
+           WHERE e.approval_id=? AND e.job_id=? AND e.plan_id=?
+             AND e.revoked_at IS NULL AND jv.is_required=1
+             AND j.status='failed' AND p.status='failed'
+             AND NOT EXISTS (
+                 SELECT 1 FROM r4_recovery_receipts AS r
+                 WHERE r.request_id=? OR r.recovery_record_id=e.recovery_record_id
+             )""",
+        (request.approval_id, request.job_id, request.plan_id, request.request_id),
+    ).fetchone()
+    if row is None:
+        return None
+    (record_id, approved_by, approved, approval_end, checked, evidence_end,
+     dep_ok, deadline_ok, safe, attempt_limit, attempts, now) = row
+    if not all(isinstance(v, str) and v.strip() for v in (record_id, approved_by)):
+        return None
+    t_approved, t_approval_end, t_checked, t_evidence_end, t_now = (
+        parse_utc_ms(v) for v in (approved, approval_end, checked, evidence_end, now)
+    )
+    if None in (t_approved, t_approval_end, t_checked, t_evidence_end, t_now):
+        return None
+    if not (t_approved <= t_checked <= t_now < min(t_approval_end, t_evidence_end)):
+        return None
+    ready = (
+        dep_ok == deadline_ok == safe == 1
+        and type(attempts) is int
+        and type(attempt_limit) is int
+        and 0 <= attempts < attempt_limit
+    )
+    return VerifiedRecovery(record_id, authorized=True, record_valid=True, ready_after_recovery=ready)
