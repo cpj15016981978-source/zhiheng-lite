@@ -14,6 +14,7 @@ import sqlite3
 from typing import Callable
 
 from pai.r4_recovery_evidence import evidence_window_is_current
+from pai.r4_prior_execution_reviews import ApprovalBinding, latest_safe_review
 
 
 RECOVERY_APPROVAL_ACTION = "r4.recovery.approve"
@@ -38,6 +39,7 @@ class ConfirmedRecoveryApproval:
     deadline_ok: bool
     prior_execution_safe: bool
     attempt_limit: int
+    prior_review_id: str | None = None
 
 
 # Required, authenticated and read-only. A lookup miss, wrong scope or
@@ -110,6 +112,14 @@ def record_recovery_approval(
             conn.execute("ROLLBACK")
             return False
 
+        if grant.prior_review_id is not None:
+            binding = ApprovalBinding(grant.plan_id, grant.job_id, grant.job_version,
+                                      grant.lifecycle_version, grant.aggregate_input_version)
+            review = latest_safe_review(conn, binding, db_now)
+            if review is None or grant.prior_review_id != review[0] or grant.evidence_expires_at > review[1]:
+                conn.execute("ROLLBACK")
+                return False
+
         conn.execute(
             """INSERT INTO r4_recovery_evidence (
                  approval_id,recovery_record_id,approved_by,job_id,plan_id,
@@ -121,12 +131,18 @@ def record_recovery_approval(
              grant.job_version, grant.lifecycle_version, grant.aggregate_input_version, grant.approved_at,
              grant.approval_expires_at, grant.checked_at, grant.evidence_expires_at, grant.attempt_limit),
         )
-        payload = json.dumps({
+        if grant.prior_review_id is not None:
+            conn.execute("INSERT INTO r4_recovery_review_links(approval_id,review_id) VALUES (?,?)",
+                         (grant.approval_id, grant.prior_review_id))
+        audit_data = {
             "approval_id": grant.approval_id,
             "recovery_record_id": grant.recovery_record_id,
             "approved_by": grant.approved_by,
             "plan_id": grant.plan_id,
-        })
+        }
+        if grant.prior_review_id is not None:
+            audit_data["prior_review_id"] = grant.prior_review_id
+        payload = json.dumps(audit_data)
         conn.execute(
             """INSERT INTO job_events(job_id,type,payload,at)
                VALUES (?, 'r4_recovery_approved', ?, ?)""",

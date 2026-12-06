@@ -10,6 +10,7 @@ from __future__ import annotations
 import sqlite3
 
 from pai.r4_plan_contract import parse_utc_ms
+from pai.r4_prior_execution_reviews import ApprovalBinding, latest_safe_review
 from pai.r4_recovery_tx import RecoveryRequest
 from pai.r4_sqlite_store import VerifiedRecovery
 
@@ -72,7 +73,9 @@ def evidence_window_is_current(approved: str, approval_end: str, checked: str, e
     )
 
 
-def read_recovery_evidence(conn: sqlite3.Connection, request: RecoveryRequest) -> VerifiedRecovery | None:
+def read_recovery_evidence(
+    conn: sqlite3.Connection, request: RecoveryRequest, *, require_prior_review: bool = False,
+) -> VerifiedRecovery | None:
     """Fail closed if evidence is missing, stale, revoked or not for this Job.
 
     Use as the evidence reader for SqliteRecoveryStore. All authority and time
@@ -115,4 +118,34 @@ def read_recovery_evidence(conn: sqlite3.Connection, request: RecoveryRequest) -
         and type(attempt_limit) is int
         and 0 <= attempts < attempt_limit
     )
+    if not _prior_review_is_current(conn, request, now, required=require_prior_review):
+        return None
     return VerifiedRecovery(record_id, authorized=True, record_valid=True, ready_after_recovery=ready)
+
+
+def _prior_review_is_current(
+    conn: sqlite3.Connection, request: RecoveryRequest, db_now: str, *, required: bool,
+) -> bool:
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='r4_recovery_review_links'"
+    ).fetchone():
+        return not required
+    row = conn.execute(
+        """SELECT l.review_id,e.job_version,e.lifecycle_version,e.aggregate_input_version
+           FROM r4_recovery_evidence AS e
+           JOIN r4_recovery_review_links AS l ON l.approval_id=e.approval_id
+           WHERE e.approval_id=?""",
+        (request.approval_id,),
+    ).fetchone()
+    if row is None:
+        return not required
+    binding = ApprovalBinding(request.plan_id, request.job_id, *row[1:4])
+    review = latest_safe_review(conn, binding, db_now)
+    return review is not None and review[0] == row[0]
+
+
+def read_review_bound_recovery_evidence(
+    conn: sqlite3.Connection, request: RecoveryRequest,
+) -> VerifiedRecovery | None:
+    """Production adapter: never accept an unlinked approval."""
+    return read_recovery_evidence(conn, request, require_prior_review=True)

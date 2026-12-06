@@ -14,7 +14,12 @@ from types import SimpleNamespace
 import unittest
 
 from pai import r4_web_approval as R4
-from pai.r4_recovery_evidence import prepare_recovery_evidence_schema
+from pai.r4_recovery_evidence import prepare_recovery_evidence_schema, read_recovery_evidence
+from pai.r4_prior_execution_reviews import (
+    PriorExecutionReview, prepare_prior_execution_schema, record_prior_execution_review,
+)
+from pai.r4_recovery_tx import RecoveryRequest, recover_job
+from pai.r4_sqlite_store import SqliteRecoveryStore
 from pai.r4_sqlite_store import prepare_recovery_schema
 from test_r4_sqlite_store import apply_existing_jobs_ddl
 
@@ -43,6 +48,7 @@ class WebRecoveryApprovalTest(unittest.TestCase):
             apply_existing_jobs_ddl(conn)
             prepare_recovery_schema(conn)
             prepare_recovery_evidence_schema(conn)
+            prepare_prior_execution_schema(conn)
             conn.executescript("""
                 INSERT INTO plans(id,goal,status,created_at,updated_at)
                     VALUES ('p1','test','failed','before','before');
@@ -51,6 +57,7 @@ class WebRecoveryApprovalTest(unittest.TestCase):
                 INSERT INTO r4_plan_versions VALUES ('p1',3,10);
                 INSERT INTO r4_job_versions VALUES ('j1',4,1,NULL,NULL);
             """)
+        self.record_review("safe_to_retry", "review-1")
         self.config = load_r4_handler()
         self.assertFalse(self.config["_native_confirm"]("title", "message", require_native=True))
         self.prompts = []
@@ -58,13 +65,26 @@ class WebRecoveryApprovalTest(unittest.TestCase):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self.config["Handler"])
         self.server.r4_recovery_approval = R4.ApprovalIngress(
             self.connect, lambda headers: "server-operator" if headers.get("X-Test-Session") == "test" else None,
-            self.assess,
+            self.assess, lambda actor, title, detail: actor == "server-operator",
         )
         thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         self.addCleanup(thread.join, 2)
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
+
+    def record_review(self, verdict, review_id):
+        with closing(self.connect()) as conn:
+            now = conn.execute("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')").fetchone()[0]
+            end = (datetime.fromisoformat(now) + timedelta(minutes=3)).isoformat(
+                timespec="milliseconds",
+            ).replace("+00:00", "Z")
+            self.assertTrue(record_prior_execution_review(
+                conn, PriorExecutionReview(review_id, R4.ApprovalBinding("p1", "j1", 4, 3, 10),
+                                           "S-1-5-21-1234", "evidence:log-1", verdict, end),
+                confirm_reviewer=lambda review: True,
+                verify_evidence_reference=lambda db, review: review.evidence_ref == "evidence:log-1",
+            ))
 
     def connect(self):
         conn = sqlite3.connect(self.db)
@@ -146,7 +166,49 @@ class WebRecoveryApprovalTest(unittest.TestCase):
             ).fetchone(), (body["approval_id"], "server-operator", "p1", "j1", 4))
             self.assertEqual(conn.execute("SELECT status,attempts,approved FROM jobs").fetchone(), ("failed", 2, 0))
             self.assertEqual(conn.execute("SELECT status FROM plans").fetchone(), ("failed",))
-            self.assertEqual(conn.execute("SELECT type FROM job_events").fetchone(), ("r4_recovery_approved",))
+            self.assertEqual(conn.execute("SELECT type FROM job_events ORDER BY seq DESC LIMIT 1").fetchone(),
+                             ("r4_recovery_approved",))
+            self.assertEqual(conn.execute("SELECT review_id FROM r4_recovery_review_links").fetchone(),
+                             ("review-1",))
+
+    def test_missing_review_blocks_even_after_both_confirmations(self):
+        with closing(self.connect()) as conn, conn:
+            conn.execute("DELETE FROM r4_prior_execution_reviews")
+        self.assertEqual(self.call()[0], 409)
+        self.assertEqual(self.evidence_count(), 0)
+
+    def test_unverified_manual_evidence_is_not_recorded(self):
+        with closing(self.connect()) as conn:
+            review = PriorExecutionReview(
+                "review-unverified", R4.ApprovalBinding("p1", "j1", 4, 3, 10),
+                "S-1-5-21-1234", "evidence:missing", "safe_to_retry", "2099-01-01T00:00:00.000Z",
+            )
+            self.assertFalse(record_prior_execution_review(
+                conn, review, confirm_reviewer=lambda x: True,
+                verify_evidence_reference=lambda db, x: False,
+            ))
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM r4_prior_execution_reviews").fetchone(), (1,))
+
+    def test_reauthentication_failure_does_not_persist(self):
+        from dataclasses import replace
+        self.server.r4_recovery_approval = replace(
+            self.server.r4_recovery_approval, reauthenticate_operator=lambda *args: False,
+        )
+        self.assertEqual(self.call()[0], 403)
+        self.assertEqual(self.evidence_count(), 0)
+
+    def test_newer_unsafe_review_blocks_linked_approval_at_recovery(self):
+        status, body = self.call()
+        self.assertEqual(status, 201)
+        self.record_review("unsafe", "review-2")
+        self.assertEqual(self.call()[0], 409)
+        with closing(self.connect()) as conn:
+            self.assertFalse(recover_job(
+                conn, SqliteRecoveryStore(read_recovery_evidence),
+                RecoveryRequest("p1", "j1", body["approval_id"], "req-1"),
+            ))
+            self.assertEqual(conn.execute("SELECT status FROM jobs").fetchone(), ("failed",))
+
 
 
 if __name__ == "__main__":
