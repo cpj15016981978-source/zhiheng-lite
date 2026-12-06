@@ -165,13 +165,13 @@ class ReadonlyActionRuntime:
             self._owned[ticket.execution_id] = _OwnedRead(ticket, grant, child)
         return child
 
-    def start(self, job_id: str) -> dict:
+    def start(self, job_id: str, *, claim_request=None) -> dict:
         from pai import job_runner, job_worker
 
         if self._root is None or self._grant_for(job_runner.get(job_id)) is None:
             return {"ok": False, "claimed": 0, "mode": "r4", "error": "R4 exact read grant unavailable"}
         return job_worker.run_once(dry_run=False, job_id=job_id, r4_boundary=self._boundary,
-                                   r4_launcher=self._launcher)
+                                   r4_launcher=self._launcher, r4_claim_request=claim_request)
 
     def finish(self, conn, execution_id: str, *, wait_seconds: float) -> bytes | None:
         """Return approved contents only to the in-process caller after settlement."""

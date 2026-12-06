@@ -7,6 +7,7 @@ import sys
 from threading import Lock
 from typing import Callable
 
+from pai.r4_claim_modes import claim_dispatch_allowed, claimed_recovery
 from pai.r4_expiry_finalization import StopTarget, _write
 from pai.r4_expiry_process import OwnedCooperativeProcess
 from pai.r4_plan_contract import parse_utc_ms
@@ -34,10 +35,12 @@ def prepare_worker_process_schema(conn: sqlite3.Connection) -> None:
 
 def _live(conn: sqlite3.Connection, ticket: ExecutionTicket) -> tuple | None:
     t, b = ticket, ticket.binding
+    if not claim_dispatch_allowed(conn, t.execution_id):
+        return None
     row = conn.execute("""
         SELECT x.dispatch_intent_at,d.deadline_at
         FROM r4_worker_executions x
-        JOIN jobs j ON j.id=x.job_id AND j.plan_id=x.plan_id AND j.status='running' AND j.approved=1
+        JOIN jobs j ON j.id=x.job_id AND j.plan_id=x.plan_id AND j.status='running' AND (j.approved=1 OR ?=1)
         JOIN plans p ON p.id=j.plan_id AND p.status IN ('pending','running','waiting')
         JOIN r4_job_versions jv ON jv.job_id=j.id AND jv.job_version=x.job_version AND jv.is_required=1
         JOIN r4_plan_versions pv ON pv.plan_id=p.id AND pv.lifecycle_version=x.lifecycle_version
@@ -47,7 +50,7 @@ def _live(conn: sqlite3.Connection, ticket: ExecutionTicket) -> tuple | None:
           AND x.lifecycle_version=? AND x.aggregate_input_version=? AND x.settled_at IS NULL
           AND NOT EXISTS (SELECT 1 FROM r4_worker_executions n
                           WHERE n.job_id=x.job_id AND n.generation>x.generation)
-    """, (t.execution_id,t.generation,b.plan_id,b.job_id,b.job_version,
+    """, (int(claimed_recovery(conn, t.execution_id)), t.execution_id,t.generation,b.plan_id,b.job_id,b.job_version,
           b.lifecycle_version,b.aggregate_input_version)).fetchone()
     if row is None:
         return None

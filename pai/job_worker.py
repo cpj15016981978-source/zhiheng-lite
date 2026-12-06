@@ -362,10 +362,10 @@ def stop_background():
     _STOP.set()
 
 
-def _run_r4_once(job_id, boundary, launcher=None):
+def _run_r4_once(job_id, boundary, launcher=None, request=None):
     # This route is never selected by the scheduler, CLI, or legacy API.
     with closing(JR._conn()) as c:
-        ticket = boundary.claim(c, str(job_id))
+        ticket = boundary.claim(c, str(job_id), request)
     if ticket is None:
         return {"ok": False, "claimed": 0, "mode": "r4", "error": "R4 claim denied"}
 
@@ -402,16 +402,17 @@ def _run_r4_once(job_id, boundary, launcher=None):
     return {**waiting, "dispatch_intent": True, "error": "R4 settlement is not configured"}
 
 
-def run_once(dry_run=True, job_id=None, *, r4_boundary=None, r4_launcher=None):
+def run_once(dry_run=True, job_id=None, *, r4_boundary=None, r4_launcher=None, r4_claim_request=None):
     if not JR.enabled():
         raise RuntimeError("PAI_JOB_RUNNER 未开启")
     if not enabled():
         raise RuntimeError("PAI_JOB_WORKER 未开启")
-    if r4_boundary is not None or r4_launcher is not None:
+    if r4_boundary is not None or r4_launcher is not None or r4_claim_request is not None:
         if (dry_run or not isinstance(r4_boundary, WorkerBoundary) or not job_id
-                or (r4_launcher is not None and not isinstance(r4_launcher, WorkerProcessLauncher))):
+                or (r4_launcher is not None and not isinstance(r4_launcher, WorkerProcessLauncher))
+                or (r4_claim_request is not None and r4_launcher is None)):
             return {"ok": False, "claimed": 0, "mode": "r4", "error": "R4 requires an explicit Job and authorizers"}
-        return _run_r4_once(job_id, r4_boundary, r4_launcher)
+        return _run_r4_once(job_id, r4_boundary, r4_launcher, r4_claim_request)
     with closing(JR._conn()) as c, c:
         where = ("status='pending'" if dry_run else
                  "status='pending' AND approved=1 AND attempts < 3 "

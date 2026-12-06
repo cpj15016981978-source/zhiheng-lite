@@ -61,14 +61,14 @@ class BuiltinNoopRuntime:
             self._children[ticket.execution_id] = _OwnedNoop(ticket, child)
         return child
 
-    def start(self, job_id: str) -> dict:
+    def start(self, job_id: str, *, claim_request=None) -> dict:
         """Use the explicit Worker route; unsupported work never falls back inline."""
         from pai import job_runner, job_worker
 
         if not _is_noop(job_runner.get(job_id)):
             return {"ok": False, "claimed": 0, "mode": "r4", "error": "R4 built-in action not supported"}
         return job_worker.run_once(dry_run=False, job_id=job_id, r4_boundary=self._boundary,
-                                   r4_launcher=self._launcher)
+                                   r4_launcher=self._launcher, r4_claim_request=claim_request)
 
     def finish(self, conn, execution_id: str, *, wait_seconds: float) -> bool:
         """Verify the in-process child's exact frame, then commit normal R4 settlement.
