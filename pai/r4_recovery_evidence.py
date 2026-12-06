@@ -55,6 +55,23 @@ def prepare_recovery_evidence_schema(conn: sqlite3.Connection) -> None:
         raise
 
 
+def evidence_window_is_current(approved: str, approval_end: str, checked: str, evidence_end: str, now: str) -> bool:
+    """Use one UTC and ordering rule for both evidence issuance and reading."""
+    t_approved = parse_utc_ms(approved)
+    t_approval_end = parse_utc_ms(approval_end)
+    t_checked = parse_utc_ms(checked)
+    t_evidence_end = parse_utc_ms(evidence_end)
+    t_now = parse_utc_ms(now)
+    return (
+        t_approved is not None
+        and t_approval_end is not None
+        and t_checked is not None
+        and t_evidence_end is not None
+        and t_now is not None
+        and t_approved <= t_checked <= t_now < min(t_approval_end, t_evidence_end)
+    )
+
+
 def read_recovery_evidence(conn: sqlite3.Connection, request: RecoveryRequest) -> VerifiedRecovery | None:
     """Fail closed if evidence is missing, stale, revoked or not for this Job.
 
@@ -90,12 +107,7 @@ def read_recovery_evidence(conn: sqlite3.Connection, request: RecoveryRequest) -
      dep_ok, deadline_ok, safe, attempt_limit, attempts, now) = row
     if not all(isinstance(v, str) and v.strip() for v in (record_id, approved_by)):
         return None
-    t_approved, t_approval_end, t_checked, t_evidence_end, t_now = (
-        parse_utc_ms(v) for v in (approved, approval_end, checked, evidence_end, now)
-    )
-    if None in (t_approved, t_approval_end, t_checked, t_evidence_end, t_now):
-        return None
-    if not (t_approved <= t_checked <= t_now < min(t_approval_end, t_evidence_end)):
+    if not evidence_window_is_current(approved, approval_end, checked, evidence_end, now):
         return None
     ready = (
         dep_ok == deadline_ok == safe == 1
