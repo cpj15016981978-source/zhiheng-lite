@@ -21,24 +21,48 @@ $VersionFile = Join-Path $AppSrc 'version.json'
 $Version = if (Test-Path $VersionFile) { (Get-Content $VersionFile -Raw -Encoding UTF8 | ConvertFrom-Json).version } else { 'unknown' }
 Log "install/upgrade -> $Target (version=$Version)"
 
-$Exists = Test-Path $Target
+# Validate the incoming interpreter before invoking backup or modifying the
+# install target. A partially broken old Python must not prevent a repair.
+$PackagePy = Join-Path $PySrc 'python.exe'
+if (-not (Test-Path -LiteralPath $PackagePy -PathType Leaf)) {
+  throw "安装包缺少 Python：$PackagePy"
+}
+$SourceFull = [System.IO.Path]::GetFullPath($PySrc).TrimEnd([char]92, [char]47)
+$TargetFull = [System.IO.Path]::GetFullPath($Target).TrimEnd([char]92, [char]47)
+$Separator = [string][System.IO.Path]::DirectorySeparatorChar
+if ($SourceFull.Equals($TargetFull, [System.StringComparison]::OrdinalIgnoreCase) -or
+    $SourceFull.StartsWith(($TargetFull + $Separator), [System.StringComparison]::OrdinalIgnoreCase) -or
+    $TargetFull.StartsWith(($SourceFull + $Separator), [System.StringComparison]::OrdinalIgnoreCase)) {
+  throw '安装包 Python 与目标目录重叠；请使用独立完整安装包'
+}
+& $PackagePy -I -B -c "import webview, pystray, PIL"
+$PreflightExit = $LASTEXITCODE
+if ($PreflightExit -ne 0) { throw "安装包桌面运行依赖校验失败：$PreflightExit" }
+
+$Exists = Test-Path -LiteralPath $Target
 if ($Exists) {
-  $Py = Join-Path $Target 'python\python.exe'
-  if (Test-Path $Py) {
-    Log 'backup before upgrade'
-    Push-Location $Target
-    try {
-      # The child Python process inherits PAI_DATA_DIR from this PowerShell process.
-      # Leave it unset for normal users so pai.paths keeps its existing default data directory.
-      $out = & $Py -c "from pai import backup; print(backup.create())" 2>&1
-      Log ($out -join "`n")
-      if ($LASTEXITCODE -ne 0) { throw "backup failed: $out" }
-    } finally { Pop-Location }
+  if (-not (Test-Path -LiteralPath $Target -PathType Container)) {
+    throw "安装目标不是目录：$Target"
   }
+  if (-not (Test-Path -LiteralPath (Join-Path $AppSrc 'pai\backup.py') -PathType Leaf)) {
+    throw "安装包缺少备份模块；未覆盖旧安装"
+  }
+  # The clean package excludes app/data. Its pai.paths must not see a
+  # package-side legacy data tree during upgrade backup (it auto-migrates).
+  if (Test-Path -LiteralPath (Join-Path $AppSrc 'data')) {
+    throw '安装包内含 data 目录；拒绝以它执行升级备份'
+  }
+  Log 'backup before upgrade (package runtime)'
+  # Preserve the caller's PAI_DATA_DIR; otherwise pai.paths uses its usual
+  # Windows LocalAppData default. Never import from the previous installation.
+  $BackupCode = 'import sys; sys.path.insert(0, sys.argv[1]); from pai import backup; print(backup.create())'
+  $out = & $PackagePy -I -B -c $BackupCode $AppSrc 2>&1
+  $BackupExit = $LASTEXITCODE
+  Log ($out -join "`n")
+  if ($BackupExit -ne 0) { throw "升级备份失败；未覆盖旧安装：$out" }
 }
 
 New-Item -ItemType Directory -Force -Path $Target | Out-Null
-if (-not (Test-Path $PySrc)) { throw "缺少 Python 运行时：$PySrc" }
 $TargetPythonDir = Join-Path $Target 'python'
 New-Item -ItemType Directory -Force -Path $TargetPythonDir | Out-Null
 # 升级时也同步打包好的运行时及其桌面依赖，避免旧 Python 环境缺少 pywebview。
