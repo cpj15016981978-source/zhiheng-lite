@@ -51,6 +51,38 @@ class JobWorkerTest(unittest.TestCase):
         self.assertEqual(W.run_once(dry_run=False)["job_id"], b["id"])
         self.assertIn("upstream", J.get(b["id"])["result"])
 
+    def test_claim_syncs_plan_before_action(self):
+        plan = J.create_plan("等待计划", ["等待", "执行"])
+        waiting = J.create("等待", plan_id=plan["id"], step_index=0)
+        runnable = J.create("执行", plan_id=plan["id"], step_index=1)
+        J.wait(waiting["id"], "等待人工回答")
+        J.approve(runnable["id"])
+        seen = []
+
+        def fake_execute(job):
+            seen.append(J.get_plan(plan["id"])["status"])
+            return {"ok": True, "result": "done"}
+
+        with mock.patch.object(W, "_execute", side_effect=fake_execute):
+            out = W.run_once(dry_run=False, job_id=runnable["id"])
+        self.assertTrue(out["ok"])
+        self.assertEqual(seen, ["running"])
+
+    def test_dry_run_and_claim_rollback_do_not_change_plan(self):
+        plan = J.create_plan("等待计划", ["等待", "执行"])
+        waiting = J.create("等待", plan_id=plan["id"], step_index=0)
+        runnable = J.create("执行", plan_id=plan["id"], step_index=1)
+        J.wait(waiting["id"], "等待人工回答")
+        J.approve(runnable["id"])
+        before = J.get_plan(plan["id"])["status"]
+        W.run_once(dry_run=True, job_id=runnable["id"])
+        self.assertEqual(J.get_plan(plan["id"])["status"], before)
+        with mock.patch.object(J, "sync_plan_state", side_effect=RuntimeError("sync down")):
+            with self.assertRaises(RuntimeError):
+                W.run_once(dry_run=False, job_id=runnable["id"])
+        self.assertEqual(J.get(runnable["id"])["status"], "pending")
+        self.assertEqual(J.get_plan(plan["id"])["status"], before)
+
     def test_no_pending_is_clean(self):
         out = W.run_once(dry_run=True)
         self.assertEqual(out["claimed"], 0)

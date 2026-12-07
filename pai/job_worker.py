@@ -424,6 +424,10 @@ def run_once(dry_run=True, job_id=None):
             return {"ok": True, "claimed": 0, "message": "被别的 worker 领走或未批准"}
         JR._add(c, job["id"], "claimed", {"mode": "execute"})
         JR._add(c, job["id"], "planned", p)
+        plan_id = str(job.get("plan_id") or "").strip()
+        if plan_id:
+            # 认领已成功；在同一事务内用 Runner 规则收口 Plan，异常则整体回滚。
+            JR.sync_plan_state(plan_id, c)
     aid = str(job.get("agent_id") or "")
     if aid and not AR.allowed(aid, "job:claim"):
         JR.fail(job["id"], "agent 无 job:claim 权限或已停用：%s" % aid)

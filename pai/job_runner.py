@@ -533,12 +533,27 @@ def untrusted_text(label, text):
             "<<< %s >>>\n%s\n<<< /%s >>>" % (str(label or "来源"), str(text or ""), str(label or "来源")))
 
 
-def sync_plan_state(plan_id):
-    """把计划状态收口到其步骤作业的持久化状态；只读作业状态，不触发执行。"""
-    jobs = plan_jobs(plan_id)
-    if not jobs:
-        return get_plan(plan_id)
-    states = [str(job.get("status") or "pending") for job in jobs]
+def _plan_dict(row):
+    if not row:
+        return None
+    d = dict(row)
+    try:
+        d["steps"] = json.loads(d.get("steps") or "[]")
+    except Exception:
+        d["steps"] = []
+    return d
+
+
+def _sync_plan_state_in_conn(c, plan_id):
+    """在已有连接/事务内收口计划状态；不自行提交，不触发执行。"""
+    rows = c.execute(
+        "SELECT status FROM jobs WHERE plan_id=? ORDER BY step_index, created_at",
+        (str(plan_id),),
+    ).fetchall()
+    if not rows:
+        r = c.execute("SELECT * FROM plans WHERE id=?", (str(plan_id),)).fetchone()
+        return _plan_dict(r) if r else None
+    states = [str(row["status"] or "pending") for row in rows]
     if all(state == "done" for state in states):
         status = "succeeded"
     elif any(state in ("failed", "expired") for state in states):
@@ -551,10 +566,23 @@ def sync_plan_state(plan_id):
         status = "running"
     else:
         status = "draft"
-    plan = get_plan(plan_id)
-    if plan and plan.get("status") != status:
-        return update_plan(plan_id, status)
-    return plan
+    row = c.execute("SELECT * FROM plans WHERE id=?", (str(plan_id),)).fetchone()
+    if row and row["status"] != status:
+        c.execute("UPDATE plans SET status=?, updated_at=? WHERE id=?",
+                  (status, _now(), str(plan_id)))
+        row = c.execute("SELECT * FROM plans WHERE id=?", (str(plan_id),)).fetchone()
+    return _plan_dict(row) if row else None
+
+
+def sync_plan_state(plan_id, conn=None):
+    """把计划状态收口到其步骤作业的持久化状态；只读作业状态，不触发执行。
+
+    Worker 认领作业时传入当前事务连接，复用同一锁定/事务；其他调用方保持原行为。
+    """
+    if conn is not None:
+        return _sync_plan_state_in_conn(conn, plan_id)
+    with closing(_conn()) as c, c:
+        return _sync_plan_state_in_conn(c, plan_id)
 
 
 def create_plan(goal, steps):
