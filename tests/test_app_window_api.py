@@ -24,6 +24,8 @@ class CoreConversationTaskApiTest(unittest.TestCase):
         thread = getattr(W, "_THREAD", None)
         if thread is not None and thread.is_alive():
             thread.join(2)
+        if thread is not None and thread.is_alive():
+            raise AssertionError("Worker 线程仍未停止；拒绝宣称已隔离")
         sched = getattr(W, "_SCHED", None)
         if sched is not None:
             try:
@@ -31,7 +33,6 @@ class CoreConversationTaskApiTest(unittest.TestCase):
             except Exception:
                 pass
             W._SCHED = None
-        W._THREAD = None
 
     def setUp(self):
         self.td = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -48,6 +49,11 @@ class CoreConversationTaskApiTest(unittest.TestCase):
         self.worker_start = mock.patch.object(webapp.JW, "start_background", return_value=None)
         self.worker_start.start()
         self.addCleanup(self.worker_start.stop)
+        # webapp.start() 还会直接启动 UNI.run_reminder_loop；测试中不得启动真实轮询。
+        self.reminder_loop = mock.patch.object(
+            webapp.UNI, "run_reminder_loop", return_value=None)
+        self.reminder_loop.start()
+        self.addCleanup(self.reminder_loop.stop)
         self._quarantine_background()
         self.addCleanup(self._quarantine_background)
         self.httpd, self.thread = webapp.start(
