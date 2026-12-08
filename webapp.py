@@ -1405,6 +1405,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.path.startswith("/api/jobs/") and self.path.rstrip("/").endswith("/instructions"):
                 parts = urllib.parse.urlsplit(self.path).path.strip("/").split("/")
                 jid = parts[2] if len(parts) == 4 else ""
+                if not JR.enabled():
+                    self._send(503, {"ok": False, "error": "job runner disabled"})
+                    return
                 try:
                     job = JR.get(jid)
                     if not job:

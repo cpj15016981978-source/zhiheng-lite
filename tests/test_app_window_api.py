@@ -23,6 +23,9 @@ class CoreConversationTaskApiTest(unittest.TestCase):
         self.env = mock.patch.dict(os.environ, {
             "PAI_JOB_RUNNER": "on", "PAI_JOB_WORKER": "on", "PAI_DEV_INSECURE": "1"})
         self.env.start()
+        # 接口测试不启动后台 Worker 轮询；只允许测试内手动单次 run_once。
+        self.worker_start = mock.patch.object(webapp.JW, "start_background", return_value=None)
+        self.worker_start.start()
         self.httpd, self.thread = webapp.start(
             port=0, db_path=str(pathlib.Path(self.td.name) / "memory.db"), quiet=True)
         self.port = self.httpd.server_address[1]
@@ -33,6 +36,7 @@ class CoreConversationTaskApiTest(unittest.TestCase):
 
     def tearDown(self):
         webapp.stop(self.httpd, self.thread)
+        self.worker_start.stop()
         self.env.stop()
         self.job_db.stop()
         self.td.cleanup()
@@ -103,6 +107,21 @@ class CoreConversationTaskApiTest(unittest.TestCase):
             {"instruction": "不应写入"})
         self.assertEqual(status, 403, raw)
         self.assertEqual(JR.pending_instructions(job["id"]), [])
+
+    def test_runner_disabled_rejects_before_job_lookup_or_write(self):
+        job = JR.create("disabled runner task", "original prompt")
+        with mock.patch.dict(os.environ, {"PAI_JOB_RUNNER": "off"}):
+            with mock.patch.object(JR, "get",
+                                   side_effect=AssertionError("must not lookup job")), \
+                 mock.patch.object(JR, "add_instruction",
+                                   side_effect=AssertionError("must not write instruction")):
+                status, raw = self.req(
+                    "POST", "/api/jobs/%s/instructions" % job["id"],
+                    {"instruction": "不应写入"}, self.write_headers())
+        self.assertEqual(status, 503, raw)
+        self.assertEqual(JR.pending_instructions(job["id"]), [])
+        self.assertFalse(any(e["type"] == "instruction_received"
+                             for e in JR.events(job["id"])))
 
     def test_unknown_job_instruction_returns_404(self):
         status, raw = self.req(
