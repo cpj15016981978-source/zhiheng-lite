@@ -192,58 +192,241 @@ class JobRunnerTest(unittest.TestCase):
         self.assertTrue(received["ok"])
         self.assertEqual([item["instruction"] for item in pending], ["指令先到"])
 
-    def test_concurrent_instruction_and_action_remain_consistent(self):
-        for index in range(8):
-            job = J.create("并发边界%d" % index, "原始任务")
-            J.start(job["id"])
-            barrier = threading.Barrier(2)
-            outcome = {}
+    def test_action_first_rejects_late_instruction_deterministically(self):
+        job = J.create("动作先开始", "原始任务")
+        J.start(job["id"])
+        real_conn, real_add = J._conn, J._add
+        action_written, allow_commit, add_begin = (threading.Event() for _ in range(3))
+        holder, errors, pending = {}, [], []
 
-            def add():
-                barrier.wait()
-                try:
-                    J.add_instruction(job["id"], "并发指令%d" % index)
-                    outcome["added"] = True
-                except ValueError:
-                    outcome["added"] = False
+        class ConnProxy:
+            def __init__(self, conn):
+                self._conn = conn
 
-            def begin():
-                barrier.wait()
-                outcome["pending"] = J.begin_action(job["id"])
+            def __enter__(self):
+                return self
 
-            ta, tb = threading.Thread(target=add), threading.Thread(target=begin)
-            ta.start(); tb.start(); ta.join(); tb.join()
-            if outcome.get("added"):
-                seqs = [item["instruction"] for item in outcome["pending"]]
-                self.assertIn("并发指令%d" % index, seqs)
-            else:
-                self.assertTrue(J.events(job["id"]))
+            def __exit__(self, *args):
+                return self._conn.__exit__(*args)
 
-    def test_concurrent_plan_sync_cannot_overwrite_newer_worker_state(self):
-        for index in range(8):
-            plan = J.create_plan("并发聚合%d" % index, ["等待", "执行"])
-            waiting = J.create("等待%d" % index, plan_id=plan["id"], step_index=0)
-            runnable = J.create("执行%d" % index, plan_id=plan["id"], step_index=1)
-            J.wait(waiting["id"], "等待人工回答")
-            J.approve(runnable["id"])
-            barrier = threading.Barrier(2)
+            def __getattr__(self, name):
+                return getattr(self._conn, name)
 
-            def independent_sync():
-                barrier.wait()
+            def execute(self, sql, *args):
+                if str(sql).strip().upper().startswith("BEGIN IMMEDIATE"):
+                    add_begin.set()
+                return self._conn.execute(sql, *args)
+
+        def hooked_add(conn, jid, typ, payload=None):
+            result = real_add(conn, jid, typ, payload)
+            if typ == "action_started" and threading.current_thread() is holder.get("begin"):
+                action_written.set()
+                if not allow_commit.wait(5):
+                    errors.append(AssertionError("action commit not released"))
+            return result
+
+        def factory():
+            conn = real_conn()
+            if threading.current_thread() is holder.get("add"):
+                return ConnProxy(conn)
+            return conn
+
+        def begin_body():
+            try:
+                pending.extend(J.begin_action(job["id"]))
+            except Exception as exc:
+                errors.append(exc)
+
+        def add_body():
+            try:
+                J.add_instruction(job["id"], "动作后到的指令")
+            except Exception as exc:
+                errors.append(exc)
+
+        J._conn, J._add = factory, hooked_add
+        try:
+            begin_thread = threading.Thread(target=begin_body, name="begin")
+            holder["begin"] = begin_thread
+            begin_thread.start()
+            self.assertTrue(action_written.wait(5), "begin_action did not reach action_started")
+            add_thread = threading.Thread(target=add_body, name="add")
+            holder["add"] = add_thread
+            add_thread.start()
+            self.assertTrue(add_begin.wait(5), "add_instruction did not begin a write transaction")
+            allow_commit.set()
+            add_thread.join(5)
+            begin_thread.join(5)
+            self.assertFalse(add_thread.is_alive(), "add_instruction did not finish")
+            self.assertFalse(begin_thread.is_alive(), "begin_action did not finish")
+            self.assertTrue(any(isinstance(exc, ValueError) for exc in errors))
+            self.assertFalse(any(e["type"] == "instruction_received" for e in J.events(job["id"])))
+            self.assertEqual(pending, [])
+        finally:
+            allow_commit.set()
+            J._conn, J._add = real_conn, real_add
+
+    def test_instruction_first_is_included_in_action_batch_deterministically(self):
+        job = J.create("指令先到", "原始任务")
+        J.start(job["id"])
+        real_conn, real_add = J._conn, J._add
+        instruction_written, allow_commit, begin_attempt = (threading.Event() for _ in range(3))
+        holder, errors, pending = {}, [], []
+
+        class ConnProxy:
+            def __init__(self, conn):
+                self._conn = conn
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return self._conn.__exit__(*args)
+
+            def __getattr__(self, name):
+                return getattr(self._conn, name)
+
+            def execute(self, sql, *args):
+                if str(sql).strip().upper().startswith("BEGIN IMMEDIATE"):
+                    begin_attempt.set()
+                return self._conn.execute(sql, *args)
+
+        def hooked_add(conn, jid, typ, payload=None):
+            result = real_add(conn, jid, typ, payload)
+            if typ == "instruction_received" and threading.current_thread() is holder.get("add"):
+                instruction_written.set()
+                if not allow_commit.wait(5):
+                    errors.append(AssertionError("instruction commit not released"))
+            return result
+
+        def factory():
+            conn = real_conn()
+            if threading.current_thread() is holder.get("begin"):
+                return ConnProxy(conn)
+            return conn
+
+        def add_body():
+            try:
+                J.add_instruction(job["id"], "指令先到")
+            except Exception as exc:
+                errors.append(exc)
+
+        def begin_body():
+            try:
+                pending.extend(J.begin_action(job["id"]))
+            except Exception as exc:
+                errors.append(exc)
+
+        J._conn, J._add = factory, hooked_add
+        try:
+            add_thread = threading.Thread(target=add_body, name="add-first")
+            holder["add"] = add_thread
+            add_thread.start()
+            self.assertTrue(instruction_written.wait(5), "add_instruction did not write instruction")
+            begin_thread = threading.Thread(target=begin_body, name="begin-second")
+            holder["begin"] = begin_thread
+            begin_thread.start()
+            self.assertTrue(begin_attempt.wait(5), "begin_action did not begin a write transaction")
+            allow_commit.set()
+            add_thread.join(5)
+            begin_thread.join(5)
+            self.assertFalse(add_thread.is_alive())
+            self.assertFalse(begin_thread.is_alive())
+            self.assertEqual(errors, [])
+            self.assertEqual([item["instruction"] for item in pending], ["指令先到"])
+        finally:
+            allow_commit.set()
+            J._conn, J._add = real_conn, real_add
+
+    def test_plan_sync_holds_snapshot_against_worker_claim_deterministically(self):
+        plan = J.create_plan("并发聚合", ["等待", "执行"])
+        waiting = J.create("等待", plan_id=plan["id"], step_index=0)
+        runnable = J.create("执行", plan_id=plan["id"], step_index=1)
+        J.wait(waiting["id"], "等待人工回答")
+        J.approve(runnable["id"])
+        real_conn = J._conn
+        snapshot_read, allow_update, worker_started, worker_done = (threading.Event() for _ in range(4))
+        holder, errors = {}, []
+
+        class CursorProxy:
+            def __init__(self, cursor):
+                self._cursor = cursor
+
+            def fetchall(self):
+                rows = self._cursor.fetchall()
+                snapshot_read.set()
+                if not allow_update.wait(5):
+                    errors.append(AssertionError("sync update not released"))
+                return rows
+
+            def __getattr__(self, name):
+                return getattr(self._cursor, name)
+
+        class ConnProxy:
+            def __init__(self, conn):
+                self._conn = conn
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return self._conn.__exit__(*args)
+
+            def __getattr__(self, name):
+                return getattr(self._conn, name)
+
+            def execute(self, sql, *args):
+                cursor = self._conn.execute(sql, *args)
+                if str(sql).strip().upper().startswith("SELECT STATUS FROM JOBS WHERE PLAN_ID"):
+                    return CursorProxy(cursor)
+                return cursor
+
+        def factory():
+            conn = real_conn()
+            if threading.current_thread() is holder.get("sync"):
+                return ConnProxy(conn)
+            return conn
+
+        def sync_body():
+            try:
                 J.sync_plan_state(plan["id"])
+            except Exception as exc:
+                errors.append(exc)
 
-            def worker_claim():
-                barrier.wait()
-                with sqlite3.connect(str(J.DB_PATH), timeout=10) as c:
-                    c.row_factory = sqlite3.Row
-                    c.execute("BEGIN IMMEDIATE")
-                    c.execute("UPDATE jobs SET status='running', updated_at=? WHERE id=?",
-                              (J._now(), runnable["id"]))
-                    J.sync_plan_state(plan["id"], c)
+        def worker_body():
+            worker_started.set()
+            try:
+                with sqlite3.connect(str(J.DB_PATH), timeout=10) as conn:
+                    conn.row_factory = sqlite3.Row
+                    conn.execute("BEGIN IMMEDIATE")
+                    conn.execute("UPDATE jobs SET status='running', updated_at=? WHERE id=?",
+                                 (J._now(), runnable["id"]))
+                    J.sync_plan_state(plan["id"], conn)
+                worker_done.set()
+            except Exception as exc:
+                errors.append(exc)
 
-            ta, tb = threading.Thread(target=independent_sync), threading.Thread(target=worker_claim)
-            ta.start(); tb.start(); ta.join(); tb.join()
+        J._conn = factory
+        try:
+            sync_thread = threading.Thread(target=sync_body, name="independent-sync")
+            holder["sync"] = sync_thread
+            sync_thread.start()
+            self.assertTrue(snapshot_read.wait(5), "sync did not read job snapshot")
+            worker_thread = threading.Thread(target=worker_body, name="worker-claim")
+            worker_thread.start()
+            self.assertTrue(worker_started.wait(5), "worker did not start")
+            # 旧实现无写锁时，worker 会先完成；新实现会阻塞到 sync 释放。
+            worker_done.wait(2)
+            allow_update.set()
+            sync_thread.join(5)
+            worker_thread.join(5)
+            self.assertFalse(sync_thread.is_alive())
+            self.assertFalse(worker_thread.is_alive())
+            self.assertEqual(errors, [])
+            self.assertEqual(J.get(runnable["id"])["status"], "running")
             self.assertEqual(J.get_plan(plan["id"])["status"], "running")
+        finally:
+            allow_update.set()
+            J._conn = real_conn
 
 
 
