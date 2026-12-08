@@ -6,6 +6,7 @@ import os
 import pathlib
 import re
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -15,31 +16,64 @@ from pai import job_worker as W
 
 
 class CoreConversationTaskApiTest(unittest.TestCase):
+    def _quarantine_background(self):
+        """停掉其他测试遗留下来的 Worker/提醒调度线程；不改生产配置。"""
+        try:
+            W.stop_background()
+        except Exception:
+            pass
+        thread = getattr(W, "_THREAD", None)
+        if thread is not None and thread.is_alive():
+            thread.join(2)
+        if thread is not None and thread.is_alive():
+            raise AssertionError("Worker 线程仍未停止；拒绝宣称已隔离")
+        sched = getattr(W, "_SCHED", None)
+        if sched is not None:
+            try:
+                sched.shutdown(wait=False)
+            except Exception:
+                pass
+            W._SCHED = None
+
     def setUp(self):
         self.td = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.td.cleanup)
         self.db = pathlib.Path(self.td.name) / "jobs.db"
         self.job_db = mock.patch.object(JR, "DB_PATH", self.db)
         self.job_db.start()
+        self.addCleanup(self.job_db.stop)
         self.env = mock.patch.dict(os.environ, {
             "PAI_JOB_RUNNER": "on", "PAI_JOB_WORKER": "on", "PAI_DEV_INSECURE": "1"})
         self.env.start()
+        self.addCleanup(self.env.stop)
         # 接口测试不启动后台 Worker 轮询；只允许测试内手动单次 run_once。
         self.worker_start = mock.patch.object(webapp.JW, "start_background", return_value=None)
         self.worker_start.start()
+        self.addCleanup(self.worker_start.stop)
+        # webapp.start() 还会直接启动 UNI.run_reminder_loop；测试中不得启动真实轮询。
+        self.reminder_loop_calls = []
+        self.reminder_loop_called = threading.Event()
+        self.reminder_loop_real = webapp.UNI.run_reminder_loop
+
+        def fake_reminder_loop(*args, **kwargs):
+            self.reminder_loop_calls.append(threading.current_thread().name)
+            self.reminder_loop_called.set()
+            return None
+
+        self.reminder_loop = mock.patch.object(
+            webapp.UNI, "run_reminder_loop", side_effect=fake_reminder_loop)
+        self.reminder_loop_mock = self.reminder_loop.start()
+        self.addCleanup(self.reminder_loop.stop)
+        self._quarantine_background()
+        self.addCleanup(self._quarantine_background)
         self.httpd, self.thread = webapp.start(
             port=0, db_path=str(pathlib.Path(self.td.name) / "memory.db"), quiet=True)
+        self.addCleanup(lambda: webapp.stop(self.httpd, self.thread))
         self.port = self.httpd.server_address[1]
         _, html = self.req("GET", "/chat")
         match = re.search(r'window\.__DSH_NONCE__="([^"]+)"', html)
         self.assertTrue(match, "dev-insecure page should expose test nonce")
         self.nonce = match.group(1)
-
-    def tearDown(self):
-        webapp.stop(self.httpd, self.thread)
-        self.worker_start.stop()
-        self.env.stop()
-        self.job_db.stop()
-        self.td.cleanup()
 
     def req(self, method, path, body=None, headers=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
@@ -61,6 +95,16 @@ class CoreConversationTaskApiTest(unittest.TestCase):
         self.assertIn("给月白发消息", html)
         status, missing = self.req("GET", "/app")
         self.assertEqual(status, 404)
+
+    def test_web_startup_uses_reminder_test_double_only(self):
+        self.assertTrue(self.reminder_loop_called.wait(5),
+                        "webapp.start 未调用测试替身 run_reminder_loop")
+        self.assertGreaterEqual(self.reminder_loop_mock.call_count, 1)
+        self.assertIsNot(webapp.UNI.run_reminder_loop, self.reminder_loop_real,
+                         "测试期间真实 run_reminder_loop 必须被替身替换")
+        self.assertTrue(any(name == "pai-reminders"
+                            for name in self.reminder_loop_calls),
+                        "webapp.start 的 pai-reminders 线程未命中测试替身")
 
     def test_job_instruction_reaches_worker_checkpoint(self):
         job = JR.create(

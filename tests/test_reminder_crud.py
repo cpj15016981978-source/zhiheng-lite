@@ -20,7 +20,7 @@ class ReminderCrudTest(unittest.TestCase):
         self.patcher.stop()
 
     def test_due_fires_once_and_writes_outbox(self):
-        now = datetime.datetime.now()
+        now = datetime.datetime(2026, 1, 15, 10, 30)
         t = (now - datetime.timedelta(minutes=1)).strftime("%H:%M")
         U.add_task(t, "喝水")
         mem = Memory(str(self.tmp.with_suffix(".mem.db")))
