@@ -6,6 +6,7 @@ import os
 import pathlib
 import re
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -50,9 +51,18 @@ class CoreConversationTaskApiTest(unittest.TestCase):
         self.worker_start.start()
         self.addCleanup(self.worker_start.stop)
         # webapp.start() 还会直接启动 UNI.run_reminder_loop；测试中不得启动真实轮询。
+        self.reminder_loop_calls = []
+        self.reminder_loop_called = threading.Event()
+        self.reminder_loop_real = webapp.UNI.run_reminder_loop
+
+        def fake_reminder_loop(*args, **kwargs):
+            self.reminder_loop_calls.append(threading.current_thread().name)
+            self.reminder_loop_called.set()
+            return None
+
         self.reminder_loop = mock.patch.object(
-            webapp.UNI, "run_reminder_loop", return_value=None)
-        self.reminder_loop.start()
+            webapp.UNI, "run_reminder_loop", side_effect=fake_reminder_loop)
+        self.reminder_loop_mock = self.reminder_loop.start()
         self.addCleanup(self.reminder_loop.stop)
         self._quarantine_background()
         self.addCleanup(self._quarantine_background)
@@ -85,6 +95,16 @@ class CoreConversationTaskApiTest(unittest.TestCase):
         self.assertIn("给月白发消息", html)
         status, missing = self.req("GET", "/app")
         self.assertEqual(status, 404)
+
+    def test_web_startup_uses_reminder_test_double_only(self):
+        self.assertTrue(self.reminder_loop_called.wait(5),
+                        "webapp.start 未调用测试替身 run_reminder_loop")
+        self.assertGreaterEqual(self.reminder_loop_mock.call_count, 1)
+        self.assertIsNot(webapp.UNI.run_reminder_loop, self.reminder_loop_real,
+                         "测试期间真实 run_reminder_loop 必须被替身替换")
+        self.assertTrue(any(name == "pai-reminders"
+                            for name in self.reminder_loop_calls),
+                        "webapp.start 的 pai-reminders 线程未命中测试替身")
 
     def test_job_instruction_reaches_worker_checkpoint(self):
         job = JR.create(
