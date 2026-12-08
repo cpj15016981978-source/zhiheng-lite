@@ -1406,6 +1406,13 @@ class Handler(BaseHTTPRequestHandler):
                 parts = urllib.parse.urlsplit(self.path).path.strip("/").split("/")
                 jid = parts[2] if len(parts) == 4 else ""
                 try:
+                    job = JR.get(jid)
+                    if not job:
+                        raise KeyError(jid)
+                    if str(job.get("action_type") or "noop") != "agent_step":
+                        self._send(400, {"ok": False,
+                                          "error": "补充指令仅支持 agent_step 作业"})
+                        return
                     out = JR.add_instruction(jid, payload.get("instruction"), by="chat")
                     EG.audit("job_instruction", "low", "allow", "job", jid)
                     self._send(202, out)

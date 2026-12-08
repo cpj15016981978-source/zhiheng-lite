@@ -11,6 +11,7 @@ from unittest import mock
 
 import webapp
 from pai import job_runner as JR
+from pai import job_worker as W
 
 
 class CoreConversationTaskApiTest(unittest.TestCase):
@@ -19,7 +20,8 @@ class CoreConversationTaskApiTest(unittest.TestCase):
         self.db = pathlib.Path(self.td.name) / "jobs.db"
         self.job_db = mock.patch.object(JR, "DB_PATH", self.db)
         self.job_db.start()
-        self.env = mock.patch.dict(os.environ, {"PAI_JOB_RUNNER": "on", "PAI_DEV_INSECURE": "1"})
+        self.env = mock.patch.dict(os.environ, {
+            "PAI_JOB_RUNNER": "on", "PAI_JOB_WORKER": "on", "PAI_DEV_INSECURE": "1"})
         self.env.start()
         self.httpd, self.thread = webapp.start(
             port=0, db_path=str(pathlib.Path(self.td.name) / "memory.db"), quiet=True)
@@ -56,9 +58,11 @@ class CoreConversationTaskApiTest(unittest.TestCase):
         status, missing = self.req("GET", "/app")
         self.assertEqual(status, 404)
 
-    def test_job_instruction_uses_existing_jobs_namespace_and_nonce(self):
-        job = JR.create("API test task", "original prompt")
-        JR.start(job["id"])
+    def test_job_instruction_reaches_worker_checkpoint(self):
+        job = JR.create(
+            "API test task", "original prompt",
+            action_type="agent_step",
+            action_payload={"goal": "核对", "step": "检查"})
         status, raw = self.req(
             "POST", "/api/jobs/%s/instructions" % job["id"],
             {"instruction": "补充：检查日志"}, self.write_headers())
@@ -66,8 +70,31 @@ class CoreConversationTaskApiTest(unittest.TestCase):
         result = json.loads(raw)
         self.assertEqual(result["job_id"], job["id"])
         self.assertEqual(JR.get(job["id"])["prompt"], "original prompt")
-        self.assertEqual(JR.pending_instructions(job["id"])[0]["payload"]["instruction"],
-                         "补充：检查日志")
+        pending = JR.pending_instructions(job["id"])
+        self.assertEqual(pending[0]["payload"]["instruction"], "补充：检查日志")
+        JR.approve(job["id"])
+        prompts = []
+        def fake_complete(prompt):
+            prompts.append(prompt)
+            return [{"output": "检查完成", "tokens": 4, "cost": 0}]
+        with mock.patch.object(W.AIP, "complete", side_effect=fake_complete):
+            out = W.run_once(dry_run=False, job_id=job["id"])
+        self.assertTrue(out["ok"])
+        self.assertTrue(prompts)
+        self.assertIn("补充：检查日志", prompts[0],
+                      "HTTP 接收的补充指令必须进入该次 agent_step 动作")
+        started = [e for e in JR.events(job["id"]) if e["type"] == "action_started"]
+        self.assertEqual(len(started), 1)
+        self.assertEqual(started[0]["payload"]["instruction_event_seqs"], [pending[0]["seq"]])
+
+    def test_non_agent_step_instruction_is_rejected_without_event(self):
+        job = JR.create("noop task", "original prompt")
+        status, raw = self.req(
+            "POST", "/api/jobs/%s/instructions" % job["id"],
+            {"instruction": "不应写入"}, self.write_headers())
+        self.assertEqual(status, 400, raw)
+        self.assertEqual(JR.pending_instructions(job["id"]), [])
+        self.assertFalse(any(e["type"] == "instruction_received" for e in JR.events(job["id"])))
 
     def test_job_instruction_without_nonce_is_rejected(self):
         job = JR.create("nonce test task")
