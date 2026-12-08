@@ -4,6 +4,7 @@ import os
 import pathlib
 import sqlite3
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -72,6 +73,29 @@ class JobRunnerTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 J.create("x")
 
+    def test_task_scoped_instruction_is_append_only_and_pending(self):
+        job = J.create("正在分析", "原始任务提示")
+        J.start(job["id"])
+        result = J.add_instruction(job["id"], "补充：优先检查日志", by="Boss")
+        self.assertEqual(result["job_id"], job["id"])
+        self.assertEqual(result["delivery"], "pending_checkpoint")
+        self.assertEqual(J.get(job["id"])["prompt"], "原始任务提示")
+        pending = J.pending_instructions(job["id"])
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["payload"]["instruction"], "补充：优先检查日志")
+        self.assertEqual(J.get(job["id"])["status"], "running")
+
+    def test_instruction_rejects_missing_terminal_and_oversized_jobs(self):
+        with self.assertRaises(KeyError):
+            J.add_instruction("missing-job", "补充")
+        job = J.create("已结束")
+        J.finish(job["id"], "完成")
+        with self.assertRaises(ValueError):
+            J.add_instruction(job["id"], "迟来的指令")
+        active = J.create("超长指令")
+        with self.assertRaises(ValueError):
+            J.add_instruction(active["id"], "x" * 4001)
+
     def test_list_and_get(self):
         a = J.create("A")
         b = J.create("B")
@@ -79,6 +103,328 @@ class JobRunnerTest(unittest.TestCase):
         self.assertEqual(ids, {a["id"], b["id"]})
         self.assertEqual(J.get(a["id"])["title"], "A")
 
+
+
+    def test_action_checkpoint_acknowledges_instructions_only_after_persisting_output(self):
+        job = J.create("带补充要求")
+        J.start(job["id"])
+        J.add_instruction(job["id"], "先核对日志")
+        batch = J.consume_instructions(job["id"])
+        self.assertEqual(len(batch), 1)
+        self.assertEqual(len(J.pending_instructions(job["id"])), 1,
+                         "读取指令不能提前标记消费，崩溃后必须仍可恢复")
+        checkpoint = J.save_action_checkpoint(
+            job["id"], {"ok": True, "output": "已完成"},
+            instruction_seqs=[batch[0]["seq"]])
+        self.assertEqual(J.action_checkpoint(job["id"])["output"], checkpoint["output"])
+        self.assertEqual(J.pending_instructions(job["id"]), [])
+        self.assertEqual([e["type"] for e in J.events(job["id"])].count("action_checkpoint"), 1)
+
+    def test_file_proposal_idempotency_prevents_duplicate_or_overwrite(self):
+        first = J.create_file_proposal(
+            "report.md", "第一版内容", plan_id="p1", step_index=0,
+            job_id="job-1", idempotency_key="job:job-1:file:report.md")
+        repeated = J.create_file_proposal(
+            "report.md", "第一版内容", plan_id="p1", step_index=0,
+            job_id="job-1", idempotency_key="job:job-1:file:report.md")
+        self.assertEqual(first["id"], repeated["id"])
+        self.assertTrue(repeated["deduplicated"])
+        with self.assertRaises(ValueError):
+            J.create_file_proposal(
+                "report.md", "不同内容", plan_id="p1", step_index=0,
+                job_id="job-1", idempotency_key="job:job-1:file:report.md")
+        self.assertEqual(len(J.list_file_proposals()), 1)
+
+
+    def test_late_instruction_rejected_after_action_checkpoint(self):
+        job = J.create("已完成动作")
+        J.start(job["id"])
+        J.save_action_checkpoint(job["id"], {"ok": True, "output": "done"})
+        with self.assertRaises(ValueError):
+            J.add_instruction(job["id"], "再加一条要求")
+
+
+    def test_instruction_survives_crash_between_action_start_and_checkpoint(self):
+        plan = J.create_plan("检查补充要求恢复", ["分析一步"])
+        job = J.create(
+            "分析一步", "原始任务",
+            action_type="agent_step", action_payload={"goal": "分析", "step": "检查"},
+            plan_id=plan["id"], step_index=0)
+        J.update_plan(plan["id"], "running")
+        J.add_instruction(job["id"], "先检查错误日志")
+        J.approve(job["id"])
+        J.start(job["id"])
+
+        batch = J.begin_action(job["id"])
+        self.assertEqual([x["instruction"] for x in batch], ["先检查错误日志"])
+        self.assertEqual(len(J.pending_instructions(job["id"])), 1,
+                         "动作结果尚未落盘，指令必须仍处于待送达状态")
+        with self.assertRaises(ValueError):
+            J.add_instruction(job["id"], "动作执行中追加的指令")
+
+        recovered = J.recover_interrupted_plan(
+            plan["id"], worker_stopped=True, side_effects_checked=True)
+        self.assertEqual(recovered["resumed"], 1)
+        self.assertFalse(J.get(job["id"])["approved"])
+        J.approve(job["id"])
+        J.start(job["id"])
+        replay_batch = J.begin_action(job["id"])
+        self.assertEqual([x["instruction"] for x in replay_batch], ["先检查错误日志"])
+        J.save_action_checkpoint(
+            job["id"], {"ok": True, "result": "分析完成"},
+            instruction_seqs=[x["seq"] for x in replay_batch])
+        self.assertEqual(J.pending_instructions(job["id"]), [])
+
+    def test_instruction_and_action_have_one_atomic_boundary(self):
+        # 动作先开始：后到的指令必须被拒绝，不能落成已接收但未消费。
+        job = J.create("动作先开始", "原始任务")
+        J.start(job["id"])
+        J.begin_action(job["id"])
+        with self.assertRaises(ValueError):
+            J.add_instruction(job["id"], "动作后到的指令")
+        self.assertFalse(any(e["type"] == "instruction_received" for e in J.events(job["id"])))
+
+        # 指令先入队：随后动作开始必须把它纳入同一检查点。
+        job2 = J.create("指令先到", "原始任务")
+        J.start(job2["id"])
+        received = J.add_instruction(job2["id"], "指令先到")
+        pending = J.begin_action(job2["id"])
+        self.assertTrue(received["ok"])
+        self.assertEqual([item["instruction"] for item in pending], ["指令先到"])
+
+    def test_action_first_rejects_late_instruction_behaviorally(self):
+        job = J.create("动作先开始", "原始任务")
+        J.start(job["id"])
+        real_add = J._add
+        action_written, allow_commit, add_done = (threading.Event() for _ in range(3))
+        holder, expected_rejection, errors, pending = {}, [], [], []
+
+        def hooked_add(conn, jid, typ, payload=None):
+            result = real_add(conn, jid, typ, payload)
+            if typ == "action_started" and threading.current_thread() is holder.get("begin"):
+                action_written.set()
+                if not allow_commit.wait(5):
+                    errors.append(AssertionError("action commit not released"))
+            return result
+
+        def begin_body():
+            try:
+                pending.extend(J.begin_action(job["id"]))
+            except Exception as exc:
+                errors.append(exc)
+
+        def add_body():
+            try:
+                J.add_instruction(job["id"], "动作后到的指令")
+            except ValueError as exc:
+                expected_rejection.append(exc)
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                add_done.set()
+
+        J._add = hooked_add
+        begin_thread = add_thread = None
+        try:
+            begin_thread = threading.Thread(target=begin_body, name="begin")
+            holder["begin"] = begin_thread
+            begin_thread.start()
+            self.assertTrue(action_written.wait(5), "begin_action did not reach action_started")
+            add_thread = threading.Thread(target=add_body, name="add")
+            holder["add"] = add_thread
+            add_thread.start()
+            # 旧版会先完成追加并成功返回；新版会阻塞到动作事务释放。
+            add_done.wait(2)
+            allow_commit.set()
+            add_thread.join(5)
+            begin_thread.join(5)
+            self.assertFalse(add_thread.is_alive(), "add_instruction did not finish")
+            self.assertFalse(begin_thread.is_alive(), "begin_action did not finish")
+            self.assertEqual(errors, [])
+            self.assertEqual(len(expected_rejection), 1,
+                             "动作已开始后追加应被拒绝，而不是返回成功")
+            events = J.events(job["id"])
+            self.assertFalse(any(e["type"] == "instruction_received" for e in events),
+                             "动作开始后不应写入 instruction_received")
+            self.assertEqual(pending, [])
+        finally:
+            allow_commit.set()
+            J._add = real_add
+            for thread in (begin_thread, add_thread):
+                if thread is not None and thread.is_alive():
+                    thread.join(5)
+
+    def test_instruction_first_is_included_in_action_batch_behaviorally(self):
+        job = J.create("指令先到", "原始任务")
+        J.start(job["id"])
+        real_add = J._add
+        instruction_written, allow_commit, begin_done = (threading.Event() for _ in range(3))
+        holder, errors, pending, received = {}, [], [], []
+
+        def hooked_add(conn, jid, typ, payload=None):
+            result = real_add(conn, jid, typ, payload)
+            if typ == "instruction_received" and threading.current_thread() is holder.get("add"):
+                instruction_written.set()
+                if not allow_commit.wait(5):
+                    errors.append(AssertionError("instruction commit not released"))
+            return result
+
+        def add_body():
+            try:
+                received.append(J.add_instruction(job["id"], "指令先到"))
+            except Exception as exc:
+                errors.append(exc)
+
+        def begin_body():
+            try:
+                pending.extend(J.begin_action(job["id"]))
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                begin_done.set()
+
+        J._add = hooked_add
+        add_thread = begin_thread = None
+        try:
+            add_thread = threading.Thread(target=add_body, name="add-first")
+            holder["add"] = add_thread
+            add_thread.start()
+            self.assertTrue(instruction_written.wait(5), "add_instruction did not write instruction")
+            begin_thread = threading.Thread(target=begin_body, name="begin-second")
+            holder["begin"] = begin_thread
+            begin_thread.start()
+            # 旧版 begin_action 会先完成（看不到未提交指令）；新版会等追加事务提交。
+            begin_done.wait(2)
+            allow_commit.set()
+            add_thread.join(5)
+            begin_thread.join(5)
+            self.assertFalse(add_thread.is_alive())
+            self.assertFalse(begin_thread.is_alive())
+            self.assertEqual(errors, [])
+            self.assertEqual(len(received), 1)
+            self.assertTrue(received[0]["ok"])
+            self.assertEqual([item["instruction"] for item in pending], ["指令先到"])
+            events = J.events(job["id"])
+            started = [e for e in events if e["type"] == "action_started"]
+            self.assertEqual(len(started), 1)
+            received_events = [e for e in events if e["type"] == "instruction_received"]
+            self.assertEqual(len(received_events), 1)
+            self.assertEqual(started[0]["payload"]["instruction_event_seqs"], [received_events[0]["seq"]])
+        finally:
+            allow_commit.set()
+            J._add = real_add
+            for thread in (add_thread, begin_thread):
+                if thread is not None and thread.is_alive():
+                    thread.join(5)
+
+    def test_plan_sync_holds_snapshot_against_worker_claim_deterministically(self):
+        plan = J.create_plan("并发聚合", ["等待", "执行"])
+        waiting = J.create("等待", plan_id=plan["id"], step_index=0)
+        runnable = J.create("执行", plan_id=plan["id"], step_index=1)
+        J.wait(waiting["id"], "等待人工回答")
+        J.approve(runnable["id"])
+        real_conn = J._conn
+        snapshot_read, allow_update, worker_started, worker_done = (threading.Event() for _ in range(4))
+        holder, errors = {}, []
+
+        class CursorProxy:
+            def __init__(self, cursor):
+                self._cursor = cursor
+
+            def fetchall(self):
+                rows = self._cursor.fetchall()
+                snapshot_read.set()
+                if not allow_update.wait(5):
+                    errors.append(AssertionError("sync update not released"))
+                return rows
+
+            def __getattr__(self, name):
+                return getattr(self._cursor, name)
+
+        class ConnProxy:
+            def __init__(self, conn):
+                self._conn = conn
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return self._conn.__exit__(*args)
+
+            def __getattr__(self, name):
+                return getattr(self._conn, name)
+
+            def execute(self, sql, *args):
+                cursor = self._conn.execute(sql, *args)
+                if str(sql).strip().upper().startswith("SELECT STATUS FROM JOBS WHERE PLAN_ID"):
+                    return CursorProxy(cursor)
+                return cursor
+
+        def factory():
+            conn = real_conn()
+            if threading.current_thread() is holder.get("sync"):
+                return ConnProxy(conn)
+            return conn
+
+        def sync_body():
+            try:
+                J.sync_plan_state(plan["id"])
+            except Exception as exc:
+                errors.append(exc)
+
+        def worker_body():
+            worker_started.set()
+            try:
+                with sqlite3.connect(str(J.DB_PATH), timeout=10) as conn:
+                    conn.row_factory = sqlite3.Row
+                    conn.execute("BEGIN IMMEDIATE")
+                    conn.execute("UPDATE jobs SET status='running', updated_at=? WHERE id=?",
+                                 (J._now(), runnable["id"]))
+                    J.sync_plan_state(plan["id"], conn)
+                worker_done.set()
+            except Exception as exc:
+                errors.append(exc)
+
+        J._conn = factory
+        try:
+            sync_thread = threading.Thread(target=sync_body, name="independent-sync")
+            holder["sync"] = sync_thread
+            sync_thread.start()
+            self.assertTrue(snapshot_read.wait(5), "sync did not read job snapshot")
+            worker_thread = threading.Thread(target=worker_body, name="worker-claim")
+            worker_thread.start()
+            self.assertTrue(worker_started.wait(5), "worker did not start")
+            # 旧实现无写锁时，worker 会先完成；新实现会阻塞到 sync 释放。
+            worker_done.wait(2)
+            allow_update.set()
+            sync_thread.join(5)
+            worker_thread.join(5)
+            self.assertFalse(sync_thread.is_alive())
+            self.assertFalse(worker_thread.is_alive())
+            self.assertEqual(errors, [])
+            self.assertEqual(J.get(runnable["id"])["status"], "running")
+            self.assertEqual(J.get_plan(plan["id"])["status"], "running")
+        finally:
+            allow_update.set()
+            J._conn = real_conn
+
+
+
+    def test_corrupt_action_checkpoint_is_rejected(self):
+        job = J.create("检查损坏检查点")
+        J.start(job["id"])
+        J.save_action_checkpoint(job["id"], {"ok": True, "result": "可信结果"})
+        with sqlite3.connect(self.db) as c:
+            row = c.execute(
+                "SELECT seq,payload FROM job_events WHERE job_id=? AND type='action_checkpoint'",
+                (job["id"],)).fetchone()
+            import json
+            payload = json.loads(row[1])
+            payload["output"]["result"] = "被篡改结果"
+            c.execute("UPDATE job_events SET payload=? WHERE seq=?",
+                      (json.dumps(payload, ensure_ascii=False), row[0]))
+        with self.assertRaisesRegex(ValueError, "摘要不匹配"):
+            J.action_checkpoint(job["id"])
 
 if __name__ == "__main__":
     unittest.main()
