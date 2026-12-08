@@ -770,6 +770,16 @@ def recover_interrupted_plan(plan_id, *, worker_stopped=False, side_effects_chec
             "SELECT * FROM jobs WHERE plan_id=? AND status='running' ORDER BY step_index, created_at",
             (pid,),
         ).fetchall()
+        # 任一 running 作业存在损坏检查点时，整次恢复拒绝；
+        # 这里只读校验，不写 Job/Plan/事件，确保失败时状态原样保留。
+        for row in rows:
+            try:
+                action_checkpoint(row["id"])
+            except ValueError as exc:
+                raise ValueError(
+                    "恢复拒绝：job %s 的检查点损坏，未改动任何状态：%s"
+                    % (row["id"], exc)
+                ) from exc
         for row in rows:
             cur = c.execute(
                 "UPDATE jobs SET status='pending', approved=0, approved_by='', error='', updated_at=? "

@@ -159,6 +159,35 @@ print(json.dumps({"plan_id": plan["id"], "job_id": job["id"]}))
         trace = J.trajectory(plan["id"])
         self.assertEqual([s["status"] for s in trace["steps"]], ["done", "done", "done"])
 
+    def test_corrupt_checkpoint_rejects_whole_recovery_without_mutation(self):
+        plan, jobs = self.make_plan("损坏检查点恢复")
+        job = jobs[0]
+        J.approve(job["id"])
+        J.start(job["id"])
+        J.save_action_checkpoint(job["id"], {"ok": True, "result": "安全结果"})
+        with sqlite3.connect(self.db) as c:
+            row = c.execute(
+                "SELECT seq,payload FROM job_events WHERE job_id=? AND type='action_checkpoint'",
+                (job["id"],)).fetchone()
+            payload = json.loads(row[1])
+            payload["output"]["result"] = "被篡改结果"
+            c.execute("UPDATE job_events SET payload=? WHERE seq=?",
+                      (json.dumps(payload, ensure_ascii=False), row[0]))
+        before_plan = J.get_plan(plan["id"])["status"]
+        before_job = J.get(job["id"])
+        before_events = [(e["seq"], e["type"]) for e in J.events(job["id"])]
+        with self.assertRaisesRegex(ValueError, "检查点损坏|恢复拒绝"):
+            J.recover_interrupted_plan(
+                plan["id"], worker_stopped=True, side_effects_checked=True)
+        after_job = J.get(job["id"])
+        self.assertEqual(after_job["status"], "running")
+        self.assertEqual(after_job["approved"], before_job["approved"])
+        self.assertEqual(J.get_plan(plan["id"])["status"], before_plan)
+        self.assertEqual([(e["seq"], e["type"]) for e in J.events(job["id"])],
+                         before_events)
+        self.assertNotIn("interrupted_recovered",
+                         [e["type"] for e in J.events(job["id"])])
+
     def test_second_step_failure_retries_then_requires_reapproval(self):
         plan, jobs = self.make_plan("第二步失败恢复")
         J.approve(jobs[0]["id"])
