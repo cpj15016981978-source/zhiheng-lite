@@ -192,30 +192,12 @@ class JobRunnerTest(unittest.TestCase):
         self.assertTrue(received["ok"])
         self.assertEqual([item["instruction"] for item in pending], ["指令先到"])
 
-    def test_action_first_rejects_late_instruction_deterministically(self):
+    def test_action_first_rejects_late_instruction_behaviorally(self):
         job = J.create("动作先开始", "原始任务")
         J.start(job["id"])
-        real_conn, real_add = J._conn, J._add
-        action_written, allow_commit, add_begin = (threading.Event() for _ in range(3))
-        holder, errors, pending = {}, [], []
-
-        class ConnProxy:
-            def __init__(self, conn):
-                self._conn = conn
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                return self._conn.__exit__(*args)
-
-            def __getattr__(self, name):
-                return getattr(self._conn, name)
-
-            def execute(self, sql, *args):
-                if str(sql).strip().upper().startswith("BEGIN IMMEDIATE"):
-                    add_begin.set()
-                return self._conn.execute(sql, *args)
+        real_add = J._add
+        action_written, allow_commit, add_done = (threading.Event() for _ in range(3))
+        holder, expected_rejection, errors, pending = {}, [], [], []
 
         def hooked_add(conn, jid, typ, payload=None):
             result = real_add(conn, jid, typ, payload)
@@ -224,12 +206,6 @@ class JobRunnerTest(unittest.TestCase):
                 if not allow_commit.wait(5):
                     errors.append(AssertionError("action commit not released"))
             return result
-
-        def factory():
-            conn = real_conn()
-            if threading.current_thread() is holder.get("add"):
-                return ConnProxy(conn)
-            return conn
 
         def begin_body():
             try:
@@ -240,10 +216,15 @@ class JobRunnerTest(unittest.TestCase):
         def add_body():
             try:
                 J.add_instruction(job["id"], "动作后到的指令")
+            except ValueError as exc:
+                expected_rejection.append(exc)
             except Exception as exc:
                 errors.append(exc)
+            finally:
+                add_done.set()
 
-        J._conn, J._add = factory, hooked_add
+        J._add = hooked_add
+        begin_thread = add_thread = None
         try:
             begin_thread = threading.Thread(target=begin_body, name="begin")
             holder["begin"] = begin_thread
@@ -252,43 +233,33 @@ class JobRunnerTest(unittest.TestCase):
             add_thread = threading.Thread(target=add_body, name="add")
             holder["add"] = add_thread
             add_thread.start()
-            self.assertTrue(add_begin.wait(5), "add_instruction did not begin a write transaction")
+            # 旧版会先完成追加并成功返回；新版会阻塞到动作事务释放。
+            add_done.wait(2)
             allow_commit.set()
             add_thread.join(5)
             begin_thread.join(5)
             self.assertFalse(add_thread.is_alive(), "add_instruction did not finish")
             self.assertFalse(begin_thread.is_alive(), "begin_action did not finish")
-            self.assertTrue(any(isinstance(exc, ValueError) for exc in errors))
-            self.assertFalse(any(e["type"] == "instruction_received" for e in J.events(job["id"])))
+            self.assertEqual(errors, [])
+            self.assertEqual(len(expected_rejection), 1,
+                             "动作已开始后追加应被拒绝，而不是返回成功")
+            events = J.events(job["id"])
+            self.assertFalse(any(e["type"] == "instruction_received" for e in events),
+                             "动作开始后不应写入 instruction_received")
             self.assertEqual(pending, [])
         finally:
             allow_commit.set()
-            J._conn, J._add = real_conn, real_add
+            J._add = real_add
+            for thread in (begin_thread, add_thread):
+                if thread is not None and thread.is_alive():
+                    thread.join(5)
 
-    def test_instruction_first_is_included_in_action_batch_deterministically(self):
+    def test_instruction_first_is_included_in_action_batch_behaviorally(self):
         job = J.create("指令先到", "原始任务")
         J.start(job["id"])
-        real_conn, real_add = J._conn, J._add
-        instruction_written, allow_commit, begin_attempt = (threading.Event() for _ in range(3))
-        holder, errors, pending = {}, [], []
-
-        class ConnProxy:
-            def __init__(self, conn):
-                self._conn = conn
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                return self._conn.__exit__(*args)
-
-            def __getattr__(self, name):
-                return getattr(self._conn, name)
-
-            def execute(self, sql, *args):
-                if str(sql).strip().upper().startswith("BEGIN IMMEDIATE"):
-                    begin_attempt.set()
-                return self._conn.execute(sql, *args)
+        real_add = J._add
+        instruction_written, allow_commit, begin_done = (threading.Event() for _ in range(3))
+        holder, errors, pending, received = {}, [], [], []
 
         def hooked_add(conn, jid, typ, payload=None):
             result = real_add(conn, jid, typ, payload)
@@ -298,15 +269,9 @@ class JobRunnerTest(unittest.TestCase):
                     errors.append(AssertionError("instruction commit not released"))
             return result
 
-        def factory():
-            conn = real_conn()
-            if threading.current_thread() is holder.get("begin"):
-                return ConnProxy(conn)
-            return conn
-
         def add_body():
             try:
-                J.add_instruction(job["id"], "指令先到")
+                received.append(J.add_instruction(job["id"], "指令先到"))
             except Exception as exc:
                 errors.append(exc)
 
@@ -315,8 +280,11 @@ class JobRunnerTest(unittest.TestCase):
                 pending.extend(J.begin_action(job["id"]))
             except Exception as exc:
                 errors.append(exc)
+            finally:
+                begin_done.set()
 
-        J._conn, J._add = factory, hooked_add
+        J._add = hooked_add
+        add_thread = begin_thread = None
         try:
             add_thread = threading.Thread(target=add_body, name="add-first")
             holder["add"] = add_thread
@@ -325,17 +293,29 @@ class JobRunnerTest(unittest.TestCase):
             begin_thread = threading.Thread(target=begin_body, name="begin-second")
             holder["begin"] = begin_thread
             begin_thread.start()
-            self.assertTrue(begin_attempt.wait(5), "begin_action did not begin a write transaction")
+            # 旧版 begin_action 会先完成（看不到未提交指令）；新版会等追加事务提交。
+            begin_done.wait(2)
             allow_commit.set()
             add_thread.join(5)
             begin_thread.join(5)
             self.assertFalse(add_thread.is_alive())
             self.assertFalse(begin_thread.is_alive())
             self.assertEqual(errors, [])
+            self.assertEqual(len(received), 1)
+            self.assertTrue(received[0]["ok"])
             self.assertEqual([item["instruction"] for item in pending], ["指令先到"])
+            events = J.events(job["id"])
+            started = [e for e in events if e["type"] == "action_started"]
+            self.assertEqual(len(started), 1)
+            received_events = [e for e in events if e["type"] == "instruction_received"]
+            self.assertEqual(len(received_events), 1)
+            self.assertEqual(started[0]["payload"]["instruction_event_seqs"], [received_events[0]["seq"]])
         finally:
             allow_commit.set()
-            J._conn, J._add = real_conn, real_add
+            J._add = real_add
+            for thread in (add_thread, begin_thread):
+                if thread is not None and thread.is_alive():
+                    thread.join(5)
 
     def test_plan_sync_holds_snapshot_against_worker_claim_deterministically(self):
         plan = J.create_plan("并发聚合", ["等待", "执行"])
