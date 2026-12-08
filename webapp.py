@@ -1402,6 +1402,30 @@ class Handler(BaseHTTPRequestHandler):
                                            "completion_tokens": max(1, int((out[0] or {}).get("completion_tokens") or len(text) // 2) if out else 1),
                                            "total_tokens": max(1, int((out[0] or {}).get("tokens") or (len(prompt) + len(text)) // 2) if out else 1)}})
                 return
+            if self.path.startswith("/api/jobs/") and self.path.rstrip("/").endswith("/instructions"):
+                parts = urllib.parse.urlsplit(self.path).path.strip("/").split("/")
+                jid = parts[2] if len(parts) == 4 else ""
+                if not JR.enabled():
+                    self._send(503, {"ok": False, "error": "job runner disabled"})
+                    return
+                try:
+                    job = JR.get(jid)
+                    if not job:
+                        raise KeyError(jid)
+                    if str(job.get("action_type") or "noop") != "agent_step":
+                        self._send(400, {"ok": False,
+                                          "error": "补充指令仅支持 agent_step 作业"})
+                        return
+                    out = JR.add_instruction(jid, payload.get("instruction"), by="chat")
+                    EG.audit("job_instruction", "low", "allow", "job", jid)
+                    self._send(202, out)
+                except KeyError:
+                    self._send(404, {"ok": False, "error": "task not found"})
+                except RuntimeError as exc:
+                    self._send(503, {"ok": False, "error": str(exc)})
+                except ValueError as exc:
+                    self._send(400, {"ok": False, "error": str(exc)})
+                return
             if self.path == "/api/events":
                 text = str(payload.get("text") or "").strip()
                 if not text:
