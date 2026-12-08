@@ -4,6 +4,7 @@ import os
 import pathlib
 import sqlite3
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -173,6 +174,76 @@ class JobRunnerTest(unittest.TestCase):
             job["id"], {"ok": True, "result": "分析完成"},
             instruction_seqs=[x["seq"] for x in replay_batch])
         self.assertEqual(J.pending_instructions(job["id"]), [])
+
+    def test_instruction_and_action_have_one_atomic_boundary(self):
+        # 动作先开始：后到的指令必须被拒绝，不能落成已接收但未消费。
+        job = J.create("动作先开始", "原始任务")
+        J.start(job["id"])
+        J.begin_action(job["id"])
+        with self.assertRaises(ValueError):
+            J.add_instruction(job["id"], "动作后到的指令")
+        self.assertFalse(any(e["type"] == "instruction_received" for e in J.events(job["id"])))
+
+        # 指令先入队：随后动作开始必须把它纳入同一检查点。
+        job2 = J.create("指令先到", "原始任务")
+        J.start(job2["id"])
+        received = J.add_instruction(job2["id"], "指令先到")
+        pending = J.begin_action(job2["id"])
+        self.assertTrue(received["ok"])
+        self.assertEqual([item["instruction"] for item in pending], ["指令先到"])
+
+    def test_concurrent_instruction_and_action_remain_consistent(self):
+        for index in range(8):
+            job = J.create("并发边界%d" % index, "原始任务")
+            J.start(job["id"])
+            barrier = threading.Barrier(2)
+            outcome = {}
+
+            def add():
+                barrier.wait()
+                try:
+                    J.add_instruction(job["id"], "并发指令%d" % index)
+                    outcome["added"] = True
+                except ValueError:
+                    outcome["added"] = False
+
+            def begin():
+                barrier.wait()
+                outcome["pending"] = J.begin_action(job["id"])
+
+            ta, tb = threading.Thread(target=add), threading.Thread(target=begin)
+            ta.start(); tb.start(); ta.join(); tb.join()
+            if outcome.get("added"):
+                seqs = [item["instruction"] for item in outcome["pending"]]
+                self.assertIn("并发指令%d" % index, seqs)
+            else:
+                self.assertTrue(J.events(job["id"]))
+
+    def test_concurrent_plan_sync_cannot_overwrite_newer_worker_state(self):
+        for index in range(8):
+            plan = J.create_plan("并发聚合%d" % index, ["等待", "执行"])
+            waiting = J.create("等待%d" % index, plan_id=plan["id"], step_index=0)
+            runnable = J.create("执行%d" % index, plan_id=plan["id"], step_index=1)
+            J.wait(waiting["id"], "等待人工回答")
+            J.approve(runnable["id"])
+            barrier = threading.Barrier(2)
+
+            def independent_sync():
+                barrier.wait()
+                J.sync_plan_state(plan["id"])
+
+            def worker_claim():
+                barrier.wait()
+                with sqlite3.connect(str(J.DB_PATH), timeout=10) as c:
+                    c.row_factory = sqlite3.Row
+                    c.execute("BEGIN IMMEDIATE")
+                    c.execute("UPDATE jobs SET status='running', updated_at=? WHERE id=?",
+                              (J._now(), runnable["id"]))
+                    J.sync_plan_state(plan["id"], c)
+
+            ta, tb = threading.Thread(target=independent_sync), threading.Thread(target=worker_claim)
+            ta.start(); tb.start(); ta.join(); tb.join()
+            self.assertEqual(J.get_plan(plan["id"])["status"], "running")
 
 
 

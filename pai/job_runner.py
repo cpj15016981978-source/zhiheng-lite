@@ -249,6 +249,8 @@ def add_instruction(job_id, text, by="user"):
     if not jid:
         raise ValueError("job_id 不能为空")
     with closing(_conn()) as c, c:
+        # 先取得写锁再读事件，避免与 begin_action 的 SELECT/写入交错。
+        c.execute("BEGIN IMMEDIATE")
         row = c.execute("SELECT status FROM jobs WHERE id=?", (jid,)).fetchone()
         if not row:
             raise KeyError(jid)
@@ -293,6 +295,8 @@ def begin_action(job_id):
     if not jid:
         raise ValueError("job_id 不能为空")
     with closing(_conn()) as c, c:
+        # 与 add_instruction 共用同一写锁边界：先到者决定动作开始/指令接收。
+        c.execute("BEGIN IMMEDIATE")
         row = c.execute("SELECT status FROM jobs WHERE id=?", (jid,)).fetchone()
         if not row:
             raise KeyError(jid)
@@ -582,6 +586,9 @@ def sync_plan_state(plan_id, conn=None):
     if conn is not None:
         return _sync_plan_state_in_conn(conn, plan_id)
     with closing(_conn()) as c, c:
+        # 独立聚合必须在同一写事务内读完 jobs 再更新 plans；
+        # 否则可能用旧 Job 状态覆盖 Worker 刚提交的新 Plan 状态。
+        c.execute("BEGIN IMMEDIATE")
         return _sync_plan_state_in_conn(c, plan_id)
 
 
