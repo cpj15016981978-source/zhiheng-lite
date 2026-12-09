@@ -797,7 +797,9 @@ def recover_interrupted_plan(plan_id, *, worker_stopped=False, side_effects_chec
             })
             recovered.append(row["id"])
         if recovered:
-            c.execute("UPDATE plans SET status='running', updated_at=? WHERE id=?", (_now(), pid))
+            # 恢复成功后不直接写 running；在同一事务内复用 Plan 聚合，
+            # 让 failed/expired 等其他终态决定 Plan 的真实状态。
+            _sync_plan_state_in_conn(c, pid)
     return {"ok": bool(recovered), "resumed": len(recovered),
             "job_ids": recovered, "plan": get_plan(pid)}
 

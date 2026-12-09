@@ -188,6 +188,38 @@ print(json.dumps({"plan_id": plan["id"], "job_id": job["id"]}))
         self.assertNotIn("interrupted_recovered",
                          [e["type"] for e in J.events(job["id"])])
 
+    def test_recover_running_job_uses_aggregate_failed_plan(self):
+        plan, jobs = self.make_plan("混合状态恢复聚合")
+        expired = J.create(
+            "过期步骤", "已过期", action_type="agent_step",
+            action_payload={"goal": "混合状态", "step": "过期"},
+            plan_id=plan["id"], step_index=3)
+        with sqlite3.connect(self.db) as c:
+            c.execute("UPDATE jobs SET status='done' WHERE id=?", (jobs[0]["id"],))
+            c.execute("UPDATE jobs SET status='failed', error='old failure' WHERE id=?",
+                      (jobs[1]["id"],))
+            c.execute(
+                "UPDATE jobs SET status='running', approved=1, approved_by='old-approver' "
+                "WHERE id=?", (jobs[2]["id"],))
+            c.execute("UPDATE jobs SET status='expired', error='old expiry' WHERE id=?",
+                      (expired["id"],))
+            c.execute("UPDATE plans SET status='running' WHERE id=?", (plan["id"],))
+        recovered = J.recover_interrupted_plan(
+            plan["id"], worker_stopped=True, side_effects_checked=True)
+        self.assertEqual(recovered["resumed"], 1)
+        self.assertEqual(recovered["job_ids"], [jobs[2]["id"]])
+        self.assertEqual(recovered["plan"]["status"], "failed")
+        self.assertEqual(J.get_plan(plan["id"])["status"], "failed")
+        self.assertEqual(J.get(jobs[0]["id"])["status"], "done")
+        self.assertEqual(J.get(jobs[1]["id"])["status"], "failed")
+        self.assertEqual(J.get(jobs[1]["id"])["error"], "old failure")
+        self.assertEqual(J.get(expired["id"])["status"], "expired")
+        self.assertEqual(J.get(expired["id"])["error"], "old expiry")
+        recovered_job = J.get(jobs[2]["id"])
+        self.assertEqual(recovered_job["status"], "pending")
+        self.assertFalse(recovered_job["approved"])
+        self.assertEqual(recovered_job["approved_by"], "")
+
     def test_second_step_failure_retries_then_requires_reapproval(self):
         plan, jobs = self.make_plan("第二步失败恢复")
         J.approve(jobs[0]["id"])
