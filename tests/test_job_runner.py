@@ -5,10 +5,13 @@ import pathlib
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
 from pai import job_runner as J
+from pai import paths as PATHS
+from pai import exec_guard as EG
 
 
 class JobRunnerTest(unittest.TestCase):
@@ -19,8 +22,11 @@ class JobRunnerTest(unittest.TestCase):
         self.env.start()
         self.p = mock.patch.object(J, "DB_PATH", self.db)
         self.p.start()
+        self.data_dir = mock.patch.object(PATHS, "DATA_DIR", pathlib.Path(self.td.name))
+        self.data_dir.start()
 
     def tearDown(self):
+        self.data_dir.stop()
         self.p.stop()
         self.env.stop()
         self.td.cleanup()
@@ -425,6 +431,311 @@ class JobRunnerTest(unittest.TestCase):
                       (json.dumps(payload, ensure_ascii=False), row[0]))
         with self.assertRaisesRegex(ValueError, "摘要不匹配"):
             J.action_checkpoint(job["id"])
+
+    def test_instruction_transaction_failure_leaves_no_receipt_or_audit(self):
+        job = J.create("收件事务失败")
+        with mock.patch.object(J, "_instruction_checks",
+                               side_effect=sqlite3.OperationalError("模拟写失败")):
+            with self.assertRaises(J.InstructionNotAccepted):
+                J.add_instruction(job["id"], "不应留下", request_id="tx-fail")
+        self.assertEqual(J.pending_instructions(job["id"]), [])
+        with sqlite3.connect(self.db) as c:
+            self.assertEqual(c.execute(
+                "SELECT count(*) FROM instruction_receipts").fetchone()[0], 0)
+            self.assertEqual(c.execute(
+                "SELECT count(*) FROM instruction_audit").fetchone()[0], 0)
+
+    def test_instruction_same_key_cross_state_and_conflict(self):
+        job = J.create("同键跨状态")
+        first = J.add_instruction(job["id"], "补充 A", request_id="same-key")
+        self.assertFalse(first["idempotent_replay"])
+        with sqlite3.connect(self.db) as c:
+            c.execute("UPDATE jobs SET status='running' WHERE id=?", (job["id"],))
+            c.execute("INSERT INTO job_events(job_id,type,payload,at) VALUES(?,?,?,?)",
+                      (job["id"], "action_started", "{}", J._now()))
+        replay = J.add_instruction(job["id"], "补充 A", request_id="same-key")
+        self.assertTrue(replay["idempotent_replay"])
+        self.assertEqual(replay["event_seq"], first["event_seq"])
+        with self.assertRaises(J.InstructionConflict):
+            J.add_instruction(job["id"], "补充 B", request_id="same-key")
+        events = [e for e in J.events(job["id"])
+                  if e["type"] == "instruction_received"]
+        self.assertEqual(len(events), 1)
+        with sqlite3.connect(self.db) as c:
+            self.assertEqual(c.execute(
+                "SELECT count(*) FROM instruction_receipts").fetchone()[0], 1)
+
+    def test_instruction_concurrent_same_key_enqueues_once(self):
+        job = J.create("并发同键")
+        results, errors = [], []
+        barrier = threading.Barrier(4)
+
+        def worker():
+            try:
+                barrier.wait(5)
+                results.append(J.add_instruction(
+                    job["id"], "并发内容", request_id="concurrent-key"))
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 4)
+        self.assertEqual(sum(1 for r in results if not r["idempotent_replay"]), 1)
+        events = [e for e in J.events(job["id"])
+                  if e["type"] == "instruction_received"]
+        self.assertEqual(len(events), 1)
+        with sqlite3.connect(self.db) as c:
+            self.assertEqual(c.execute(
+                "SELECT count(*) FROM instruction_receipts").fetchone()[0], 1)
+
+    def test_keyless_instructions_each_get_one_projected_audit(self):
+        job = J.create("无键两笔")
+        J.add_instruction(job["id"], "无键一")
+        J.add_instruction(job["id"], "无键二")
+        self.assertEqual(J.project_instruction_audits(), 2)
+        audits = [a for a in EG.audit_recent(100)
+                  if a.get("action") == "job_instruction"]
+        self.assertEqual(len(audits), 2)
+        with sqlite3.connect(self.db) as c:
+            rows = c.execute(
+                "SELECT audit_ref,projection_state FROM instruction_audit "
+                "ORDER BY event_seq").fetchall()
+        self.assertEqual(len(rows), 2)
+        self.assertNotEqual(rows[0][0], rows[1][0])
+        self.assertTrue(all(r[1] == "sent" for r in rows))
+
+    def test_audit_projection_failure_is_visible_and_recoverable(self):
+        job = J.create("投影失败")
+        J.add_instruction(job["id"], "失败后重试", request_id="fail-projection")
+        with mock.patch.object(EG, "audit_once", side_effect=RuntimeError("audit down")), \
+             mock.patch.object(J, "_audit_backoff_at", return_value="2000-01-01T00:00:00+08:00"):
+            self.assertEqual(J.project_instruction_audits(), 0)
+        status = J.audit_projection_status()
+        self.assertEqual(len(status["failed"]), 1)
+        self.assertEqual(status["failed"][0]["last_error"], "RuntimeError")
+        self.assertEqual(J.project_instruction_audits(), 1)
+        self.assertEqual(J.audit_projection_status()["failed"], [])
+        audits = [a for a in EG.audit_recent(100)
+                  if a.get("action") == "job_instruction"]
+        self.assertEqual(len(audits), 1)
+
+    def test_audit_basis_failure_after_event_and_receipt_rolls_back_all(self):
+        job = J.create("审计依据写失败")
+        with mock.patch.object(
+                J, "_write_instruction_audit",
+                side_effect=sqlite3.OperationalError("audit basis failed")):
+            with self.assertRaises(J.InstructionNotAccepted):
+                J.add_instruction(job["id"], "整笔回滚", request_id="audit-fail")
+        self.assertEqual(J.pending_instructions(job["id"]), [])
+        with sqlite3.connect(self.db) as c:
+            self.assertEqual(c.execute(
+                "SELECT count(*) FROM instruction_receipts").fetchone()[0], 0)
+            self.assertEqual(c.execute(
+                "SELECT count(*) FROM instruction_audit").fetchone()[0], 0)
+            self.assertEqual(c.execute(
+                "SELECT count(*) FROM job_events WHERE type='instruction_received'"
+            ).fetchone()[0], 0)
+        self.assertEqual([a for a in EG.audit_recent(100)
+                          if a.get("action") == "job_instruction"], [])
+
+    def test_projection_start_failure_releases_for_later_recovery(self):
+        job = J.create("补记启动失败")
+        J.add_instruction(job["id"], "启动失败后恢复", request_id="start-fail")
+        with mock.patch.object(threading.Thread, "start",
+                               side_effect=RuntimeError("thread start failed")):
+            self.assertFalse(J.start_audit_projection())
+        self.assertEqual(len(J.audit_projection_status()["pending"]), 1)
+        self.assertEqual(J.project_instruction_audits(), 1)
+        self.assertEqual(J.audit_projection_status()["pending"], [])
+        self.assertEqual(len([a for a in EG.audit_recent(100)
+                              if a.get("action") == "job_instruction"]), 1)
+
+    def test_projection_worker_drains_multi_batch_and_new_rows(self):
+        job = J.create("多批积压")
+        for i in range(5):
+            J.add_instruction(job["id"], "积压 %d" % i)
+        self.assertTrue(J.start_audit_projection(limit=2, interval=0.05))
+        # 启动扫描之后、合并请求期间再落一条新记录。
+        J.add_instruction(job["id"], "扫描后新增")
+        J.start_audit_projection(limit=2, interval=0.05)  # 只唤醒，不新建线程
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            with sqlite3.connect(self.db) as c:
+                states = [r[0] for r in c.execute(
+                    "SELECT projection_state FROM instruction_audit").fetchall()]
+            if len(states) == 6 and all(s == "sent" for s in states):
+                break
+            time.sleep(0.05)
+        J.stop_audit_projection()
+        with sqlite3.connect(self.db) as c:
+            states = [r[0] for r in c.execute(
+                "SELECT projection_state FROM instruction_audit").fetchall()]
+        self.assertEqual(len(states), 6)
+        self.assertTrue(all(s == "sent" for s in states))
+        self.assertEqual(len([a for a in EG.audit_recent(100)
+                              if a.get("action") == "job_instruction"]), 6)
+
+    def test_live_worker_picks_up_new_row_after_completed_scan_without_wake(self):
+        job = J.create("活线程接手")
+        J.add_instruction(job["id"], "第一条")
+        self.assertTrue(J.start_audit_projection(limit=2, interval=0.05))
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            with sqlite3.connect(self.db) as c:
+                states = [r[0] for r in c.execute(
+                    "SELECT projection_state FROM instruction_audit").fetchall()]
+            if states == ["sent"]:
+                break
+            time.sleep(0.05)
+        self.assertEqual(states, ["sent"], "first scan did not complete")
+        # 上一轮扫描已完成；直接落新记录，不新 POST、不手工 drain、不 wake。
+        J.add_instruction(job["id"], "第二条")
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            with sqlite3.connect(self.db) as c:
+                states = [r[0] for r in c.execute(
+                    "SELECT projection_state FROM instruction_audit ORDER BY event_seq"
+                ).fetchall()]
+            if len(states) == 2 and all(s == "sent" for s in states):
+                break
+            time.sleep(0.05)
+        J.stop_audit_projection()
+        self.assertEqual(states, ["sent", "sent"])
+        self.assertEqual(len([a for a in EG.audit_recent(100)
+                              if a.get("action") == "job_instruction"]), 2)
+
+    def test_restart_after_join_timeout_waits_for_old_generation(self):
+        job = J.create("关停超时重启")
+        J.add_instruction(job["id"], "超时后接手", request_id="join-timeout")
+        real_project = J.project_instruction_audits
+        entered, release = threading.Event(), threading.Event()
+        first = [True]
+
+        def blocking_project(limit=20):
+            if first[0]:
+                first[0] = False
+                entered.set()
+                release.wait(5)
+                return 0
+            return real_project(limit=limit)
+
+        with mock.patch.object(J, "project_instruction_audits",
+                               side_effect=blocking_project):
+            self.assertTrue(J.start_audit_projection(limit=2, interval=0.05))
+            self.assertTrue(entered.wait(5), "old worker did not enter scan")
+            # 旧线程仍被阻塞，join 必须超时；此时显式重开。
+            J.stop_audit_projection(timeout=0.05)
+            self.assertTrue(J.start_audit_projection(limit=2, interval=0.05))
+            pending = J.audit_projection_status()["pending"]
+            self.assertEqual(len(pending), 1)
+            self.assertTrue(pending[0]["audit_ref"].startswith(
+                "job_instruction:%s:" % job["id"]))
+            release.set()
+            deadline = time.time() + 8
+            while time.time() < deadline:
+                if J.audit_projection_status()["pending"] == []:
+                    break
+                time.sleep(0.05)
+            J.stop_audit_projection()
+        self.assertEqual(J.audit_projection_status()["pending"], [])
+        self.assertEqual(len([a for a in EG.audit_recent(100)
+                              if a.get("action") == "job_instruction"]), 1)
+
+    def test_repeated_shutdown_while_restart_waiting_does_not_late_start(self):
+        job = J.create("等待期间再次关停")
+        J.add_instruction(job["id"], "再次关停后接手", request_id="double-stop")
+        real_project = J.project_instruction_audits
+        first_scan = threading.Event()
+        release_first = threading.Event()
+        final_scan_done = threading.Event()
+        scan_lock = threading.Lock()
+        scans = []
+        first = [True]
+
+        def instrumented_project(limit=20):
+            with scan_lock:
+                scans.append(threading.current_thread())
+                block = first[0]
+                if block:
+                    first[0] = False
+            if block:
+                first_scan.set()
+                release_first.wait(5)
+                return 0
+            done = real_project(limit=limit)
+            final_scan_done.set()
+            return done
+
+        old_thread = wait_thread = final_thread = None
+        patcher = mock.patch.object(J, "project_instruction_audits",
+                                    side_effect=instrumented_project)
+        patcher.start()
+        try:
+            self.assertTrue(J.start_audit_projection(limit=2, interval=0.05))
+            old_thread = J._AUDIT_THREAD
+            self.assertIsNotNone(old_thread)
+            self.assertTrue(first_scan.wait(5), "old generation did not scan")
+            # 旧代被阻塞；stop 超时后开等待代。
+            J.stop_audit_projection(timeout=0.05)
+            self.assertTrue(J.start_audit_projection(limit=2, interval=0.05))
+            wait_thread = J._AUDIT_THREAD
+            self.assertIsNotNone(wait_thread)
+            self.assertIsNot(wait_thread, old_thread)
+            # 等待代还在等旧代时再次关停；仍未放行旧代。
+            J.stop_audit_projection(timeout=0.05)
+            # 再次显式启动最终代；它必须等旧代+等待代都退出。
+            self.assertTrue(J.start_audit_projection(limit=2, interval=0.05))
+            final_thread = J._AUDIT_THREAD
+            self.assertIsNotNone(final_thread)
+            self.assertIsNot(final_thread, wait_thread)
+            self.assertEqual(len(J.audit_projection_status()["pending"]), 1)
+            release_first.set()
+            self.assertTrue(final_scan_done.wait(8), "final generation did not scan")
+            J.stop_audit_projection(timeout=2)
+            self.assertEqual(J.audit_projection_status()["pending"], [])
+            self.assertEqual(len([a for a in EG.audit_recent(100)
+                                  if a.get("action") == "job_instruction"]), 1)
+            # 线程身份证据：旧代与最终代扫描；等待代从未扫描。
+            self.assertIn(old_thread, scans)
+            self.assertNotIn(wait_thread, scans)
+            self.assertIn(final_thread, scans)
+        finally:
+            # 断言失败也必须释放同步点、通知停止并等待线程退出。
+            release_first.set()
+            try:
+                J.stop_audit_projection(timeout=2)
+            except Exception:
+                pass
+            for thread in (old_thread, wait_thread, final_thread):
+                if thread is not None:
+                    thread.join(2)
+            patcher.stop()
+
+    def test_audit_committed_but_pending_state_recovers_without_duplicate(self):
+        job = J.create("投影恢复")
+        out = J.add_instruction(job["id"], "恢复内容", request_id="recover-key")
+        with sqlite3.connect(self.db) as c:
+            ref = c.execute(
+                "SELECT audit_ref FROM instruction_audit WHERE event_seq=?",
+                (out["event_seq"],)).fetchone()[0]
+        # 模拟独立 audit.db 已提交，但 tasks.db 尚未标记 sent。
+        self.assertTrue(EG.audit_once(ref, "job_instruction", "low", "allow",
+                                      "job", job["id"]))
+        J.project_instruction_audits()
+        audits = [a for a in EG.audit_recent(100)
+                  if a.get("action") == "job_instruction"]
+        self.assertEqual(len(audits), 1)
+        with sqlite3.connect(self.db) as c:
+            state = c.execute(
+                "SELECT projection_state FROM instruction_audit WHERE audit_ref=?",
+                (ref,)).fetchone()[0]
+        self.assertEqual(state, "sent")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,12 +6,16 @@ import os
 import pathlib
 import re
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
 import webapp
 from pai import job_runner as JR
 from pai import job_worker as W
+from pai import paths as PATHS
+from pai import exec_guard as EG
 
 
 class CoreConversationTaskApiTest(unittest.TestCase):
@@ -20,9 +24,14 @@ class CoreConversationTaskApiTest(unittest.TestCase):
         self.db = pathlib.Path(self.td.name) / "jobs.db"
         self.job_db = mock.patch.object(JR, "DB_PATH", self.db)
         self.job_db.start()
+        self.data_dir = mock.patch.object(PATHS, "DATA_DIR", pathlib.Path(self.td.name))
+        self.data_dir.start()
         self.env = mock.patch.dict(os.environ, {
             "PAI_JOB_RUNNER": "on", "PAI_JOB_WORKER": "on", "PAI_DEV_INSECURE": "1"})
         self.env.start()
+        # 测试不启动真实后台投影；聚焦测试显式调用 project_instruction_audits。
+        self.audit_start = mock.patch.object(JR, "start_audit_projection", return_value=False)
+        self.audit_start.start()
         # 接口测试不启动后台 Worker 轮询；只允许测试内手动单次 run_once。
         self.worker_start = mock.patch.object(webapp.JW, "start_background", return_value=None)
         self.worker_start.start()
@@ -37,7 +46,9 @@ class CoreConversationTaskApiTest(unittest.TestCase):
     def tearDown(self):
         webapp.stop(self.httpd, self.thread)
         self.worker_start.stop()
+        self.audit_start.stop()
         self.env.stop()
+        self.data_dir.stop()
         self.job_db.stop()
         self.td.cleanup()
 
@@ -90,6 +101,145 @@ class CoreConversationTaskApiTest(unittest.TestCase):
         started = [e for e in JR.events(job["id"]) if e["type"] == "action_started"]
         self.assertEqual(len(started), 1)
         self.assertEqual(started[0]["payload"]["instruction_event_seqs"], [pending[0]["seq"]])
+
+    def test_instruction_idempotency_audit_projection_and_readonly_audit_get(self):
+        job = JR.create(
+            "键与投影", "original", action_type="agent_step",
+            action_payload={"goal": "核对", "step": "检查"})
+        headers = dict(self.write_headers(), **{"Idempotency-Key": "http-key"})
+        status, raw = self.req(
+            "POST", "/api/jobs/%s/instructions" % job["id"],
+            {"instruction": "补充：投影"}, headers)
+        self.assertEqual(status, 202, raw)
+        first = json.loads(raw)
+        self.assertEqual(first["request_id"], "http-key")
+        self.assertFalse(first["idempotent_replay"])
+
+        # GET 只读：不触发补记，但能看见 pending。
+        with mock.patch.object(JR, "project_instruction_audits",
+                               side_effect=AssertionError("GET must not drain")):
+            status, raw = self.req("GET", "/api/audit")
+        self.assertEqual(status, 200, raw)
+        audit_view = json.loads(raw)
+        self.assertIn("audit_ref", audit_view["projection_pending"][0])
+        self.assertEqual([a for a in EG.audit_recent(100)
+                          if a.get("action") == "job_instruction"], [])
+
+        # 同键同内容 replay，事件仍一条。
+        status, raw = self.req(
+            "POST", "/api/jobs/%s/instructions" % job["id"],
+            {"instruction": "补充：投影"}, headers)
+        self.assertEqual(status, 202, raw)
+        self.assertTrue(json.loads(raw)["idempotent_replay"])
+        # 同键异内容 409，不新增事件。
+        status, raw = self.req(
+            "POST", "/api/jobs/%s/instructions" % job["id"],
+            {"instruction": "补充：不同"}, headers)
+        self.assertEqual(status, 409, raw)
+        self.assertEqual(json.loads(raw)["error_code"], "IDEMPOTENCY_CONFLICT")
+        events = [e for e in JR.events(job["id"])
+                  if e["type"] == "instruction_received"]
+        self.assertEqual(len(events), 1)
+
+        # 显式补记后才在 audit.db 出现，pending 清空。
+        self.assertEqual(JR.project_instruction_audits(), 1)
+        status, raw = self.req("GET", "/api/audit")
+        audit_view = json.loads(raw)
+        self.assertEqual(audit_view["projection_pending"], [])
+        self.assertEqual(len([a for a in audit_view["items"]
+                              if a.get("action") == "job_instruction"]), 1)
+
+    def test_background_projection_start_failure_keeps_202(self):
+        job = JR.create("补记启动失败", "original", action_type="agent_step",
+                        action_payload={"goal": "核对", "step": "检查"})
+        self.audit_start.stop()
+        try:
+            with mock.patch.object(
+                    JR, "wake_audit_projection",
+                    side_effect=RuntimeError("wake failed")):
+                status, raw = self.req(
+                    "POST", "/api/jobs/%s/instructions" % job["id"],
+                    {"instruction": "仍是已收"}, self.write_headers())
+        finally:
+            self.audit_start.start()
+        self.assertEqual(status, 202, raw)
+        self.assertFalse(json.loads(raw)["idempotent_replay"])
+        pending = JR.audit_projection_status()["pending"]
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(JR.project_instruction_audits(), 1)
+        self.assertEqual(len([a for a in EG.audit_recent(100)
+                              if a.get("action") == "job_instruction"]), 1)
+
+    def test_inflight_post_after_shutdown_does_not_restart_worker(self):
+        job = JR.create("关停竞态", "original", action_type="agent_step",
+                        action_payload={"goal": "核对", "step": "检查"})
+        real_wake = JR.wake_audit_projection
+        reached, release = threading.Event(), threading.Event()
+        result = {}
+
+        def blocked_wake():
+            reached.set()
+            release.wait(5)
+            return real_wake()
+
+        def post_body():
+            result["status"], result["raw"] = self.req(
+                "POST", "/api/jobs/%s/instructions" % job["id"],
+                {"instruction": "关停前刚提交"}, self.write_headers())
+
+        with mock.patch.object(JR, "wake_audit_projection",
+                               side_effect=blocked_wake):
+            t = threading.Thread(target=post_body)
+            t.start()
+            self.assertTrue(reached.wait(5), "POST did not reach wake point")
+            # 此刻收件事务已提交，模拟服务关停，再放行唤醒。
+            JR.stop_audit_projection()
+            release.set()
+            t.join(5)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(result.get("status"), 202, result.get("raw"))
+        self.assertEqual(len(JR.audit_projection_status()["pending"]), 1)
+        self.assertFalse(JR.wake_audit_projection(),
+                         "shutdown must not restart projection worker")
+
+        # 只有下一次显式服务启动才重新开放并补记。
+        self.audit_start.stop()
+        self.assertTrue(JR.start_audit_projection(limit=2, interval=0.05))
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            if JR.audit_projection_status()["pending"] == []:
+                break
+            time.sleep(0.05)
+        JR.stop_audit_projection()
+        self.assertEqual(JR.audit_projection_status()["pending"], [])
+        self.assertEqual(len([a for a in EG.audit_recent(100)
+                              if a.get("action") == "job_instruction"]), 1)
+
+    def test_instruction_unknown_and_not_accepted_responses(self):
+        job = JR.create("错误语义", "original", action_type="agent_step",
+                        action_payload={"goal": "核对", "step": "检查"})
+        headers = self.write_headers()
+        with mock.patch.object(
+                JR, "add_instruction",
+                side_effect=JR.InstructionAcceptanceUnknown("commit unknown")):
+            status, raw = self.req(
+                "POST", "/api/jobs/%s/instructions" % job["id"],
+                {"instruction": "不明"}, headers)
+        self.assertEqual(status, 500, raw)
+        body = json.loads(raw)
+        self.assertEqual(body["accepted"], "unknown")
+        self.assertFalse(body["retryable"])
+        self.assertIsNone(body["request_id"])
+        headers = dict(self.write_headers(), **{"Idempotency-Key": "err-key"})
+        with mock.patch.object(
+                JR, "add_instruction",
+                side_effect=JR.InstructionNotAccepted("tx failed")):
+            status, raw = self.req(
+                "POST", "/api/jobs/%s/instructions" % job["id"],
+                {"instruction": "未收"}, headers)
+        self.assertEqual(status, 503, raw)
+        self.assertFalse(json.loads(raw)["accepted"])
+        self.assertTrue(json.loads(raw)["retryable"])
 
     def test_non_agent_step_instruction_is_rejected_without_event(self):
         job = JR.create("noop task", "original prompt")
