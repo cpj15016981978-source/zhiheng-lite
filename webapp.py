@@ -1132,7 +1132,11 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path.startswith("/api/audit"):
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             limit = int((q.get("limit") or ["100"])[0])
-            self._send(200, {"items": EG.audit_recent(limit)})
+            # GET 只读：不建库、不补写、不启动线程。
+            projection = JR.audit_projection_status(limit)
+            self._send(200, {"items": EG.audit_recent(limit),
+                             "projection_pending": projection["pending"],
+                             "projection_failed": projection["failed"]})
         elif self.path == "/api/tools":
             self._send(200, {"enabled": TU.enabled(), "tools_enabled": TOOLS.backend() == TOOLS.BACKEND_ON,
                              "tools": TOOLS.list_unified()})
@@ -1416,8 +1420,42 @@ class Handler(BaseHTTPRequestHandler):
                         self._send(400, {"ok": False,
                                           "error": "补充指令仅支持 agent_step 作业"})
                         return
-                    out = JR.add_instruction(jid, payload.get("instruction"), by="chat")
-                    EG.audit("job_instruction", "low", "allow", "job", jid)
+                    rid = (self.headers.get("Idempotency-Key")
+                           or payload.get("request_id") or "")
+                    try:
+                        out = JR.add_instruction(
+                            jid, payload.get("instruction"), by="chat",
+                            request_id=rid)
+                    except JR.InstructionAcceptanceUnknown as exc:
+                        self._send(500, {
+                            "ok": False, "accepted": "unknown",
+                            "retryable": False,
+                            "error_code": "ACCEPTANCE_UNKNOWN",
+                            "request_id": rid or None,
+                            "error": str(exc)})
+                        return
+                    except JR.InstructionNotAccepted as exc:
+                        self._send(503, {
+                            "ok": False, "accepted": False,
+                            "retryable": True,
+                            "error_code": "NOT_ACCEPTED",
+                            "request_id": rid or None,
+                            "error": str(exc)})
+                        return
+                    except JR.InstructionConflict as exc:
+                        self._send(409, {
+                            "ok": False, "accepted": True,
+                            "retryable": False,
+                            "error_code": "IDEMPOTENCY_CONFLICT",
+                            "request_id": rid,
+                            "error": str(exc)})
+                        return
+                    # 已提交的收件不能因补记唤醒失败变成 500；
+                    # 只唤醒本次服务已启动的 worker，关停后不得重启。
+                    try:
+                        JR.wake_audit_projection()
+                    except Exception:
+                        pass
                     self._send(202, out)
                 except KeyError:
                     self._send(404, {"ok": False, "error": "task not found"})
@@ -2812,6 +2850,7 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
     if failed:
         raise failed[0]
     _startup_step("jobs", lambda: JW.start_background(interval=60, dry_run=False))
+    _startup_step("audit_projection", JR.start_audit_projection)
     _startup_step("reminders", lambda: threading.Thread(
         target=UNI.run_reminder_loop, args=(mem,), daemon=True, name="pai-reminders").start())
     _startup_step("proactive", lambda: threading.Thread(
@@ -2838,6 +2877,10 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
 
 def stop(httpd, thread=None):
     """关停。连接由服务线程自己在 finally 里关——主线程去 close 就是跨线程用 sqlite。"""
+    try:
+        JR.stop_audit_projection()
+    except Exception:
+        pass
     httpd.shutdown()
     if thread is not None:
         thread.join(5)

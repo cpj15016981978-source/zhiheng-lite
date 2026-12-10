@@ -80,6 +80,50 @@ def audit(action, risk, decision, target="", detail=""):
         c.close()
 
 
+def audit_once(audit_ref, action, risk, decision, target="", detail=""):
+    """幂等审计投影：只供 instruction 收件补记使用。
+
+    audit_ref 的命名空间是任务库事件标识：
+      job_instruction:<job_id>:<job_events.seq>
+    在独立 audit.db 中仍用 ref 唯一约束去重；不改 audit() 的既有语义。
+    """
+    ref = str(audit_ref or "").strip()
+    if not ref:
+        raise ValueError("audit_ref 不能为空")
+    import datetime
+    import sqlite3
+    from pai import paths
+    db = paths.DATA_DIR / "audit.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    c = sqlite3.connect(str(db), timeout=10)
+    try:
+        c.execute("BEGIN IMMEDIATE")
+        c.execute("""CREATE TABLE IF NOT EXISTS audit(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts TEXT NOT NULL, action TEXT NOT NULL, risk TEXT NOT NULL,
+            decision TEXT NOT NULL, target TEXT, detail TEXT)""")
+        c.execute("CREATE TABLE IF NOT EXISTS audit_refs("
+                  "ref TEXT PRIMARY KEY, created_at TEXT NOT NULL)")
+        if c.execute("SELECT 1 FROM audit_refs WHERE ref=?", (ref,)).fetchone():
+            c.rollback()
+            return False
+        c.execute("INSERT INTO audit(ts,action,risk,decision,target,detail) VALUES(?,?,?,?,?,?)",
+                  (datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+                   str(action), str(risk), str(decision), str(target)[:500], str(detail)[:2000]))
+        c.execute("INSERT INTO audit_refs(ref,created_at) VALUES(?,?)",
+                  (ref, datetime.datetime.now().astimezone().isoformat(timespec="seconds")))
+        c.commit()
+        return True
+    except Exception:
+        try:
+            c.rollback()
+        except sqlite3.Error:
+            pass
+        raise
+    finally:
+        c.close()
+
+
 def gate(action, target="", approved=False, detail=""):
     """唯一审批闸：低/中直接过，高风险必须 approved。"""
     risk = risk_level(action)

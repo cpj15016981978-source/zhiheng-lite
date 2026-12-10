@@ -58,6 +58,40 @@ The checkpoint is deliberately written after the action returns. A process crash
 - Simulate a verification retry after the action checkpoint exists; prove the action/model call count remains one.
 - Run the real three-message-during-analysis scenario in the desktop client; record response order, task checkpoint progression, and final result availability. Mock-only scheduler tests do not satisfy this acceptance.
 
+## Supplementary instruction acceptance and audit projection
+
+- The authoritative receipt is the `instruction_received` event, the optional
+  `(job_id, request_id)` receipt, and the `instruction_audit` basis row, all
+  committed in one `jobs.db` transaction. If that transaction rolls back, the
+  instruction was not received.
+- `request_id` is an optional per-job idempotency key (`Idempotency-Key` header
+  or body field). Same key and same content returns the existing receipt even
+  if the job has since started or become terminal. Same key with different
+  content is rejected as a conflict; a keyless request keeps the legacy
+  behavior and makes no retry-deduplication promise.
+- `audit.db` is a projection, not the receipt authority. A bounded background
+  worker (`start_audit_projection`) continuously drains pending rows in batches,
+  prioritizes pending over failed, and applies exponential backoff to failed
+  rows so one permanent failure cannot block later receipts. A later wake-up
+  scans rows written after the previous batch. The worker is stopped by
+  `webapp.stop()` / `stop_audit_projection()`.
+- Projection is idempotent through `audit_once(audit_ref)`, where
+  `audit_ref = job_instruction:<job_id>:<job_events.seq>`. A restart or a retry
+  after `audit.db` committed but `instruction_audit.projection_state` was not
+  updated still produces one audit row.
+- Background start failure never changes acceptance: the receipt transaction is
+  already committed, the HTTP response remains 202, and pending state is
+  retained for a later drain. A failed thread start releases the worker state.
+- Service shutdown closes the projection service before joining the worker.
+  An in-flight POST that already committed may still return 202 and leave a
+  pending row, but its wake call must not restart a worker after shutdown;
+  only the next explicit service start reopens the worker. A live worker also
+  scans again on its controlled interval, so a new row written after a
+  completed scan is projected without a new HTTP request or manual drain.
+- `GET /api/audit` remains read-only: it may show sanitized pending/failed
+  projection status, but must not create a database, write, wake, or start the
+  worker.
+
 ## Rollback
 
 Revert the recovery API, tests, and this contract document together. Do not add automatic stale-`running` reclamation as a rollback shortcut.

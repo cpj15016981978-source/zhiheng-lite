@@ -18,6 +18,7 @@ import json
 import os
 import pathlib
 import sqlite3
+import threading
 import uuid
 from contextlib import closing
 
@@ -39,6 +40,29 @@ STATUSES = ("pending", "running", "waiting", "done", "failed", "expired")
 TERMINAL = ("done", "failed", "expired")
 MAX_HOPS = 8
 ACTIONS = ("noop", "read_text", "list_dir", "summarize_file", "agent_step")
+
+
+class InstructionConflict(ValueError):
+    """同键回执已存在但内容不同；调用方不得改内容重试。"""
+
+
+class InstructionNotAccepted(RuntimeError):
+    """事务提交前失败；确定未接收。"""
+
+
+class InstructionAcceptanceUnknown(RuntimeError):
+    """提交阶段异常，无法确认是否已接收；不得假报未接收。"""
+
+
+_AUDIT_THREAD_LOCK = threading.Lock()
+_AUDIT_THREAD = None
+_AUDIT_DONE = None
+_AUDIT_STOPPING = []
+_AUDIT_STOP = threading.Event()
+_AUDIT_WAKE = threading.Event()
+_AUDIT_LIMIT = 20
+_AUDIT_INTERVAL = 2.0
+_AUDIT_SERVICE_OPEN = False
 
 
 def enabled():
@@ -112,6 +136,34 @@ def _conn():
           at TEXT NOT NULL,
           FOREIGN KEY(job_id) REFERENCES jobs(id)
         );
+        CREATE TABLE IF NOT EXISTS instruction_receipts (
+          job_id TEXT NOT NULL,
+          request_id TEXT NOT NULL,
+          content_sha256 TEXT NOT NULL,
+          event_seq INTEGER NOT NULL,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY(job_id, request_id)
+        );
+        CREATE TABLE IF NOT EXISTS instruction_audit (
+          audit_ref TEXT PRIMARY KEY,
+          job_id TEXT NOT NULL,
+          event_seq INTEGER NOT NULL,
+          request_id TEXT NOT NULL DEFAULT '',
+          action TEXT NOT NULL,
+          risk TEXT NOT NULL,
+          decision TEXT NOT NULL,
+          target TEXT NOT NULL DEFAULT '',
+          detail TEXT NOT NULL DEFAULT '',
+          content_sha256 TEXT NOT NULL,
+          projection_state TEXT NOT NULL DEFAULT 'pending',
+          attempts INTEGER NOT NULL DEFAULT 0,
+          last_error TEXT NOT NULL DEFAULT '',
+          next_attempt_at TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_instruction_audit_pending
+          ON instruction_audit(projection_state, created_at);
         """
     )
     cols = {r[1] for r in c.execute("PRAGMA table_info(jobs)")}
@@ -137,6 +189,7 @@ def _conn():
         ("file_proposals", "ALTER TABLE file_proposals ADD COLUMN job_id TEXT NOT NULL DEFAULT ''"),
         ("file_proposals", "ALTER TABLE file_proposals ADD COLUMN idempotency_key TEXT NOT NULL DEFAULT ''"),
         ("file_proposals", "ALTER TABLE file_proposals ADD COLUMN content_sha256 TEXT NOT NULL DEFAULT ''"),
+        ("instruction_audit", "ALTER TABLE instruction_audit ADD COLUMN next_attempt_at TEXT NOT NULL DEFAULT ''"),
     ):
         try:
             c.execute(ddl)
@@ -148,8 +201,9 @@ def _conn():
 
 
 def _add(c, job_id, typ, payload=None):
-    c.execute("INSERT INTO job_events(job_id,type,payload,at) VALUES(?,?,?,?)",
-              (job_id, typ, json.dumps(payload or {}, ensure_ascii=False), _now()))
+    cur = c.execute("INSERT INTO job_events(job_id,type,payload,at) VALUES(?,?,?,?)",
+                    (job_id, typ, json.dumps(payload or {}, ensure_ascii=False), _now()))
+    return int(cur.lastrowid)
 
 
 def _row(r):
@@ -236,8 +290,54 @@ def add_event(job_id, typ, payload=None):
     return True
 
 
-def add_instruction(job_id, text, by="user"):
-    """把补充指令作为任务事件收件；不改写 prompt，也不在当前步骤中途注入。"""
+def _request_id(value):
+    if value is None:
+        return ""
+    text = str(value).strip()
+    if not text:
+        return ""
+    if len(text) > 128 or any(ord(ch) < 32 or ord(ch) > 126 for ch in text):
+        raise ValueError("request_id 必须是 1–128 个可打印 ASCII 字符")
+    return text
+
+
+def _instruction_checks(c, jid):
+    row = c.execute("SELECT status FROM jobs WHERE id=?", (jid,)).fetchone()
+    if not row:
+        raise KeyError(jid)
+    if row["status"] in TERMINAL:
+        raise ValueError("作业已结束，不能追加指令：%s" % row["status"])
+    events = c.execute(
+        "SELECT seq,type FROM job_events WHERE job_id=? ORDER BY seq",
+        (jid,)).fetchall()
+    last_recovery = max((int(e["seq"]) for e in events
+                         if e["type"] == "interrupted_recovered"), default=0)
+    action_started = any(
+        e["type"] == "action_started" and int(e["seq"]) > last_recovery
+        for e in events)
+    checkpoint = any(e["type"] == "action_checkpoint" for e in events)
+    if checkpoint or action_started:
+        raise ValueError(
+            "当前步骤已开始执行；请在下一安全步骤追加要求，避免要求落在动作执行窗口")
+    return row
+
+
+def _write_instruction_audit(c, audit_ref, jid, event_seq, rid, digest):
+    c.execute(
+        "INSERT INTO instruction_audit(audit_ref,job_id,event_seq,request_id,"
+        "action,risk,decision,target,detail,content_sha256,projection_state,"
+        "attempts,last_error,next_attempt_at,created_at,updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (audit_ref, jid, event_seq, rid, "job_instruction", "low",
+         "allow", "job", jid, digest, "pending", 0, "", "", _now(), _now()))
+
+
+def add_instruction(job_id, text, by="user", request_id=None):
+    """收件事件、同键回执与审计依据在同一 tasks.db 事务落盘。
+
+    audit.db 只是异步投影；它不是接收权威。同键回执先于仅针对新收件
+    的终态/已开始/checkpoint 校验，保证已收指令跨状态 replay。
+    """
     if not enabled():
         raise RuntimeError("PAI_JOB_RUNNER 未开启")
     instruction = str(text or "").strip()
@@ -248,32 +348,245 @@ def add_instruction(job_id, text, by="user"):
     jid = str(job_id or "").strip()
     if not jid:
         raise ValueError("job_id 不能为空")
-    with closing(_conn()) as c, c:
-        # 先取得写锁再读事件，避免与 begin_action 的 SELECT/写入交错。
-        c.execute("BEGIN IMMEDIATE")
-        row = c.execute("SELECT status FROM jobs WHERE id=?", (jid,)).fetchone()
-        if not row:
-            raise KeyError(jid)
-        if row["status"] in TERMINAL:
-            raise ValueError("作业已结束，不能追加指令：%s" % row["status"])
-        events = c.execute(
-            "SELECT seq,type FROM job_events WHERE job_id=? ORDER BY seq",
-            (jid,)).fetchall()
-        last_recovery = max((int(e["seq"]) for e in events
-                             if e["type"] == "interrupted_recovered"), default=0)
-        action_started = any(
-            e["type"] == "action_started" and int(e["seq"]) > last_recovery
-            for e in events)
-        checkpoint = any(e["type"] == "action_checkpoint" for e in events)
-        if checkpoint or action_started:
-            raise ValueError(
-                "当前步骤已开始执行；请在下一安全步骤追加要求，避免要求落在动作执行窗口")
-        _add(c, jid, "instruction_received", {
-            "instruction": instruction, "by": str(by or "user")[:80],
-            "delivery": "pending_checkpoint",
-        })
-    return {"ok": True, "job_id": jid, "status": row["status"],
-            "delivery": "pending_checkpoint"}
+    rid = _request_id(request_id)
+    digest = hashlib.sha256(instruction.encode("utf-8")).hexdigest()
+    with closing(_conn()) as c:
+        try:
+            c.execute("BEGIN IMMEDIATE")
+        except sqlite3.Error as exc:
+            raise InstructionNotAccepted("无法取得任务库写锁，指令未接收") from exc
+        try:
+            row = c.execute("SELECT status FROM jobs WHERE id=?", (jid,)).fetchone()
+            if not row:
+                raise KeyError(jid)
+            # 同键回执必须先于新增收件的状态校验。
+            if rid:
+                receipt = c.execute(
+                    "SELECT content_sha256,event_seq FROM instruction_receipts "
+                    "WHERE job_id=? AND request_id=?", (jid, rid)).fetchone()
+                if receipt:
+                    if receipt["content_sha256"] != digest:
+                        raise InstructionConflict(
+                            "同一 request_id 的既有指令内容不同；拒绝覆盖")
+                    c.rollback()
+                    return {"ok": True, "job_id": jid, "status": row["status"],
+                            "delivery": "pending_checkpoint",
+                            "request_id": rid or None,
+                            "event_seq": int(receipt["event_seq"]),
+                            "idempotent_replay": True}
+            # 仅新收件才做作业状态/动作窗口检查。
+            row = _instruction_checks(c, jid)
+            event_seq = _add(c, jid, "instruction_received", {
+                "instruction": instruction,
+                "by": str(by or "user")[:80],
+                "delivery": "pending_checkpoint",
+                "request_id": rid,
+                "content_sha256": digest,
+            })
+            if rid:
+                c.execute(
+                    "INSERT INTO instruction_receipts(job_id,request_id,content_sha256,event_seq,created_at) "
+                    "VALUES(?,?,?,?,?)", (jid, rid, digest, event_seq, _now()))
+            audit_ref = "job_instruction:%s:%s" % (jid, event_seq)
+            _write_instruction_audit(c, audit_ref, jid, event_seq, rid, digest)
+            try:
+                c.commit()
+            except sqlite3.Error as exc:
+                raise InstructionAcceptanceUnknown(
+                    "任务库提交结果不明；请用原 request_id 重试或人工核对") from exc
+            return {"ok": True, "job_id": jid, "status": row["status"],
+                    "delivery": "pending_checkpoint", "request_id": rid or None,
+                    "event_seq": event_seq, "idempotent_replay": False}
+        except (KeyError, InstructionConflict, ValueError):
+            try:
+                c.rollback()
+            except sqlite3.Error:
+                pass
+            raise
+        except InstructionAcceptanceUnknown:
+            try:
+                c.rollback()
+            except sqlite3.Error:
+                pass
+            raise
+        except sqlite3.Error as exc:
+            try:
+                c.rollback()
+            except sqlite3.Error:
+                pass
+            raise InstructionNotAccepted("任务库写入失败，指令未接收") from exc
+        except Exception:
+            try:
+                c.rollback()
+            except sqlite3.Error:
+                pass
+            raise
+
+
+def _audit_projection_rows(limit=20):
+    if not DB_PATH.exists():
+        return []
+    now = _now()
+    with closing(_conn()) as c:
+        return c.execute(
+            "SELECT * FROM instruction_audit WHERE projection_state='pending' "
+            "OR (projection_state='failed' AND (next_attempt_at='' OR next_attempt_at<=?)) "
+            "ORDER BY CASE projection_state WHEN 'pending' THEN 0 ELSE 1 END, "
+            "event_seq LIMIT ?", (now, int(limit))).fetchall()
+
+
+def _audit_backoff_at(attempts):
+    delay = min(300, 5 * (2 ** min(max(int(attempts) - 1, 0), 6)))
+    return (datetime.datetime.now().astimezone()
+            + datetime.timedelta(seconds=delay)).isoformat(timespec="seconds")
+
+
+def project_instruction_audits(limit=20):
+    """有界补记：pending 优先；failed 按退避时间重试；按 audit_ref 去重。"""
+    from pai import exec_guard as EG
+    done = 0
+    for row in _audit_projection_rows(limit):
+        ref = str(row["audit_ref"])
+        try:
+            EG.audit_once(ref, row["action"], row["risk"], row["decision"],
+                          row["target"], row["detail"])
+            with closing(_conn()) as c, c:
+                c.execute(
+                    "UPDATE instruction_audit SET projection_state='sent', attempts=attempts+1, "
+                    "last_error='', next_attempt_at='', updated_at=? "
+                    "WHERE audit_ref=? AND projection_state!='sent'",
+                    (_now(), ref))
+            done += 1
+        except Exception as exc:
+            attempts = int(row["attempts"] or 0) + 1
+            with closing(_conn()) as c, c:
+                c.execute(
+                    "UPDATE instruction_audit SET projection_state='failed', attempts=?, "
+                    "last_error=?, next_attempt_at=?, updated_at=? "
+                    "WHERE audit_ref=? AND projection_state!='sent'",
+                    (attempts, type(exc).__name__[:80], _audit_backoff_at(attempts),
+                     _now(), ref))
+    return done
+
+
+def _audit_projection_loop(stop_event, wake_event, done_event, predecessors):
+    try:
+        # 新一代先等正在关停的旧一代退出，绝不并行跑两个 worker。
+        for pred in predecessors:
+            pred.wait()
+        while not stop_event.is_set():
+            try:
+                done = project_instruction_audits(limit=_AUDIT_LIMIT)
+            except Exception:
+                done = 0
+            if done >= _AUDIT_LIMIT:
+                # 有积压：立即处理下一批，不靠新 POST/重启。
+                wake_event.set()
+                continue
+            # 受控节拍 + 可唤醒；无忙等。
+            wake_event.wait(_AUDIT_INTERVAL)
+            wake_event.clear()
+    finally:
+        done_event.set()
+
+
+def start_audit_projection(limit=20, interval=2.0):
+    """显式服务启动：创建新一代持久 worker；旧代未退时先等其退出。"""
+    global _AUDIT_THREAD, _AUDIT_DONE, _AUDIT_STOP, _AUDIT_WAKE
+    global _AUDIT_LIMIT, _AUDIT_INTERVAL, _AUDIT_SERVICE_OPEN, _AUDIT_STOPPING
+    with _AUDIT_THREAD_LOCK:
+        _AUDIT_LIMIT = max(1, int(limit))
+        _AUDIT_INTERVAL = max(0.05, float(interval))
+        _AUDIT_SERVICE_OPEN = True
+        if _AUDIT_THREAD is not None and _AUDIT_THREAD.is_alive():
+            _AUDIT_WAKE.set()
+            return False
+        # 只保留仍存活的旧代；新代要等它们真正退出。
+        _AUDIT_STOPPING = [(t, d) for t, d in _AUDIT_STOPPING if t.is_alive()]
+        predecessors = [d for _, d in _AUDIT_STOPPING]
+        stop_event = threading.Event()
+        wake_event = threading.Event()
+        wake_event.set()
+        done_event = threading.Event()
+        t = threading.Thread(
+            target=_audit_projection_loop,
+            args=(stop_event, wake_event, done_event, predecessors),
+            daemon=True, name="pai-audit-projection")
+        try:
+            t.start()
+        except Exception:
+            # 启动失败释放线程状态，不抛出；待补保留，直到下次显式启动。
+            _AUDIT_THREAD = None
+            _AUDIT_DONE = None
+            return False
+        _AUDIT_STOP = stop_event
+        _AUDIT_WAKE = wake_event
+        _AUDIT_THREAD = t
+        _AUDIT_DONE = done_event
+        return True
+
+
+def wake_audit_projection():
+    """只唤醒本次服务可用 worker；关停后或旧代正在退出时绝不重启。"""
+    with _AUDIT_THREAD_LOCK:
+        if not _AUDIT_SERVICE_OPEN:
+            return False
+        t = _AUDIT_THREAD
+        if t is None or not t.is_alive():
+            return False
+        _AUDIT_WAKE.set()
+        return True
+
+
+def stop_audit_projection(timeout=2.0):
+    """服务停止：把当前代移入 stopping，再唤醒/等待；超时也不当可用 worker。"""
+    global _AUDIT_THREAD, _AUDIT_DONE, _AUDIT_SERVICE_OPEN, _AUDIT_STOPPING
+    with _AUDIT_THREAD_LOCK:
+        _AUDIT_SERVICE_OPEN = False
+        t = _AUDIT_THREAD
+        done_event = _AUDIT_DONE
+        stop_event = _AUDIT_STOP
+        wake_event = _AUDIT_WAKE
+        # 先摘掉 current，后续 start 不会把旧线程当新 worker。
+        _AUDIT_THREAD = None
+        _AUDIT_DONE = None
+        if t is not None:
+            _AUDIT_STOPPING.append((t, done_event))
+        stop_event.set()
+        wake_event.set()
+    if t is not None:
+        t.join(timeout=float(timeout))
+        with _AUDIT_THREAD_LOCK:
+            _AUDIT_STOPPING = [(x, d) for x, d in _AUDIT_STOPPING
+                               if x.is_alive()]
+
+
+def audit_projection_status(limit=50):
+    """只读待补/失败状态；绝不建库、补写或启动线程。"""
+    if not DB_PATH.exists():
+        return {"pending": [], "failed": []}
+    uri = DB_PATH.resolve().as_uri() + "?mode=ro"
+    try:
+        c = sqlite3.connect(uri, uri=True, timeout=2)
+        c.row_factory = sqlite3.Row
+    except sqlite3.Error:
+        return {"pending": [], "failed": []}
+    try:
+        out = {"pending": [], "failed": []}
+        for state in ("pending", "failed"):
+            rows = c.execute(
+                "SELECT audit_ref,job_id,event_seq,attempts,last_error FROM instruction_audit "
+                "WHERE projection_state=? ORDER BY created_at, event_seq LIMIT ?",
+                (state, int(limit))).fetchall()
+            out[state] = [{"audit_ref": r["audit_ref"], "job_id": r["job_id"],
+                           "event_seq": int(r["event_seq"]),
+                           "attempts": int(r["attempts"]),
+                           "last_error": r["last_error"]} for r in rows]
+        return out
+    except sqlite3.Error:
+        return {"pending": [], "failed": []}
+    finally:
+        c.close()
 
 
 def pending_instructions(job_id):
