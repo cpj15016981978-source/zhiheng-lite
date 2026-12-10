@@ -288,6 +288,19 @@
     color: var(--muted); background: #091117; border: 1px solid var(--line);
     border-radius: 8px; padding: 8px; margin-top: 8px;
   }
+  .job-instruction { margin-top: 8px; padding: 9px; border: 1px solid var(--line); border-radius: 8px; background: #0b141b; }
+  .job-instruction[hidden] { display: none; }
+  .ji-head { display:flex; align-items:center; gap:8px; justify-content:space-between; margin-bottom:6px; }
+  .ji-head b { font-size:13px; }
+  .ji-head span { font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #jiText { width:100%; box-sizing:border-box; min-height:64px; resize:vertical; background:#081117; color:var(--text); border:1px solid var(--line); border-radius:7px; padding:7px 9px; font:13px/1.5 inherit; }
+  #jiText:focus { outline:none; border-color:var(--accent2); }
+  .ji-receipt { margin-top:7px; padding:6px 8px; border-radius:7px; font-size:12px; white-space:pre-wrap; border:1px solid var(--line); color:var(--muted); }
+  .ji-receipt[hidden] { display:none; }
+  .ji-receipt.ok { color:#8fe3bd; border-color:#245a45; background:#0d211a; }
+  .ji-receipt.warn { color:#ffd28a; border-color:#5a4524; background:#211b0d; }
+  .ji-receipt.error { color:#ffadad; border-color:#5a2424; background:#211010; }
+  .ji-receipt.unknown { color:#b9c9ff; border-color:#2d3f66; background:#101827; }
   .filechips { max-width: 860px; margin: 0 auto 6px; display: flex; flex-wrap: wrap; gap: 6px; }
   .main.dragover { outline:2px dashed var(--accent); outline-offset:-8px; }
   .filechip {
@@ -518,6 +531,20 @@
     <div id="jobsList" class="code-out" style="max-height:260px">加载中…</div>
     <div class="muted" style="font-size:11px;margin:6px 0 2px">事件流</div>
     <div id="jobsEvents" class="code-out" style="max-height:180px;font-size:11px">点一条作业看事件。</div>
+    <div id="jobInstruction" class="job-instruction" hidden>
+      <div class="ji-head">
+        <b id="jiTitle">补充指令</b>
+        <span class="muted" id="jiJobId"></span>
+      </div>
+      <div id="jiUnsupported" class="muted" style="font-size:11px" hidden>该作业不是 agent_step，不能追加补充指令。</div>
+      <textarea id="jiText" maxlength="4000" placeholder="只发给当前选中的 agent_step 作业；不会发送到普通聊天。"></textarea>
+      <div class="code-row" style="margin-top:6px">
+        <button id="jiSend">发送补充指令</button>
+        <button class="ghost" id="jiCheck">查看事件核对</button>
+        <span id="jiHint" class="muted" style="font-size:11px;flex:1">补充指令只会在安全检查点被消费，不代表已执行。</span>
+      </div>
+      <div id="jiReceipt" class="ji-receipt" hidden></div>
+    </div>
     <div class="code-row" style="margin-top:8px">
       <button class="ghost" id="jobsRefresh">刷新</button>
       <button class="ghost" id="jobsAdd">新建作业</button>
@@ -748,7 +775,8 @@
     if (hit('#send')) send();
     if (hit('#attachBtn')) { const fi = document.querySelector('#fileInput'); if (fi) fi.click(); }
     if (hit('#jobsClose') || (e.target && e.target.id === 'jobsMask')) {
-      const m = document.querySelector('#jobsMask'); if (m) m.classList.remove('show');
+      if (typeof closeJobs === 'function') closeJobs();
+      else { const m = document.querySelector('#jobsMask'); if (m) m.classList.remove('show'); }
     }
     if (hit('#capClose') || (e.target && e.target.id === 'capMask')) {
       const m = document.querySelector('#capMask'); if (m) m.classList.remove('show');
@@ -2267,7 +2295,11 @@
     $('#jobsMask').classList.add('show');
     await loadJobs();
   }
-  function closeJobs() { $('#jobsMask').classList.remove('show'); }
+  function closeJobs() {
+    saveCurrentDraft();
+    hideJobInstruction();
+    $('#jobsMask').classList.remove('show');
+  }
   async function loadJobs() {
     try {
       const r = await fetch('/api/jobs');
@@ -2282,6 +2314,7 @@
         ' · ' + (x.approved ? '已批准' : '未批准') + ' · hops ' + (x.hops || 0) +
         ' · ' + escapeHtml(x.expires_at || '') + '</span> ' +
         '<button class="ghost" data-job-view="' + x.id + '">事件</button>' +
+        (x.action_type === 'agent_step' ? ' <button class="ghost" data-job-instruct="' + x.id + '">补充指令</button>' : '') +
         (x.status === 'pending' && !x.approved ? ' <button class="ghost" data-job-approve="' + x.id + '">批准</button> <button class="ghost" data-job-reject="' + x.id + '">拒绝</button>' : '') +
         (x.status === 'pending' ? ' <button class="ghost" data-job-start="' + x.id + '">开始</button>' : '') +
         (x.status === 'waiting' ? ' <button class="ghost" data-job-resume="' + x.id + '">恢复</button>' : '') +
@@ -2289,6 +2322,7 @@
         '</div>'
       ).join('') : '还没有作业。';
       $('#jobsList').querySelectorAll('[data-job-view]').forEach(b => b.onclick = () => viewJob(b.dataset.jobView));
+      $('#jobsList').querySelectorAll('[data-job-instruct]').forEach(b => b.onclick = () => viewJob(b.dataset.jobInstruct));
       $('#jobsList').querySelectorAll('[data-job-approve]').forEach(b => b.onclick = () => jobAction(b.dataset.jobApprove, 'approve', {by:'Boss'}));
       $('#jobsList').querySelectorAll('[data-job-reject]').forEach(b => b.onclick = () => jobAction(b.dataset.jobReject, 'reject', {by:'Boss'}));
       $('#jobsList').querySelectorAll('[data-job-start]').forEach(b => b.onclick = () => jobAction(b.dataset.jobStart, 'start', {}));
@@ -2299,7 +2333,106 @@
       $('#jobsList').querySelectorAll('[data-job-finish]').forEach(b => b.onclick = () => jobAction(b.dataset.jobFinish, 'finish', { result: '手动完成' }));
     } catch (e) { $('#jobsList').textContent = '读取失败：' + e.message; }
   }
+  const jobInstructionStores = new Map();
+  let selectedJobId = null;
+  let selectedJob = null;
+  let loadedJobId = null;
+  let jobViewToken = 0;
+
+  function normalizeInstruction(value) {
+    return String(value == null ? '' : value).trim();
+  }
+
+  function newInstructionRequestId() {
+    try {
+      if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+        return 'ui-' + window.crypto.randomUUID();
+      }
+    } catch (e) {}
+    return 'ui-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
+  }
+
+  function instructionStore(id) {
+    id = String(id);
+    if (!jobInstructionStores.has(id)) {
+      jobInstructionStores.set(id, {
+        jobId: id, draft: '', requestId: null, text: null,
+        inFlight: false, receipt: null, checkToken: 0
+      });
+    }
+    return jobInstructionStores.get(id);
+  }
+
+  function jobFormReady() {
+    return !!(selectedJobId && selectedJob && loadedJobId === selectedJobId &&
+      selectedJob.id === selectedJobId);
+  }
+
+  function revokeJobInstructionForm() {
+    loadedJobId = null;
+    selectedJob = null;
+    const box = $('#jobInstruction');
+    if (box) box.hidden = true;
+    const ta = $('#jiText');
+    if (ta) ta.disabled = true;
+    const btn = $('#jiSend');
+    if (btn) btn.disabled = true;
+  }
+
+  function saveCurrentDraft() {
+    if (!jobFormReady()) return;
+    const ta = $('#jiText');
+    if (ta) instructionStore(selectedJobId).draft = ta.value;
+  }
+
+  function setStoreReceipt(store, text, kind) {
+    store.receipt = text ? { text: text, kind: kind || '' } : null;
+  }
+
+  function renderJobInstruction() {
+    const box = $('#jobInstruction');
+    if (!box) return;
+    if (!jobFormReady() || selectedJob.action_type !== 'agent_step') {
+      box.hidden = true;
+      return;
+    }
+    const store = instructionStore(selectedJobId);
+    box.hidden = false;
+    const title = $('#jiTitle');
+    if (title) title.textContent = '补充指令 · ' + (selectedJob.title || '未命名作业');
+    const jid = $('#jiJobId');
+    if (jid) jid.textContent = '作业 ID：' + selectedJob.id;
+    const ta = $('#jiText');
+    if (ta) { ta.value = store.draft || ''; ta.disabled = !!store.inFlight; }
+    const btn = $('#jiSend');
+    if (btn) btn.disabled = !!store.inFlight;
+    const rec = $('#jiReceipt');
+    if (rec) {
+      if (store.receipt) {
+        rec.hidden = false;
+        rec.textContent = store.receipt.text;
+        rec.className = 'ji-receipt' + (store.receipt.kind ? ' ' + store.receipt.kind : '');
+      } else {
+        rec.hidden = true; rec.textContent = ''; rec.className = 'ji-receipt';
+      }
+    }
+  }
+
+  function hideJobInstruction() {
+    selectedJobId = null;
+    loadedJobId = null;
+    selectedJob = null;
+    jobViewToken += 1;
+    revokeJobInstructionForm();
+  }
+
   async function viewJob(id) {
+    id = String(id);
+    if (selectedJobId && selectedJobId !== id) saveCurrentDraft();
+    const viewToken = ++jobViewToken;
+    selectedJobId = id;
+    // 切换一开始就撤销旧详情的发送/核对资格；加载期不允许旧 DOM 归给新作业。
+    revokeJobInstructionForm();
     try {
       const [jr, er] = await Promise.all([
         fetch('/api/jobs/' + encodeURIComponent(id)),
@@ -2307,9 +2440,152 @@
       ]);
       const job = await jr.json();
       const d = await er.json();
+      if (viewToken !== jobViewToken || selectedJobId !== id) return;
+      if (!jr.ok) {
+        revokeJobInstructionForm();
+        $('#jobsEvents').textContent = '读取失败：' + (job.error || '作业不存在');
+        return;
+      }
+      selectedJob = job;
+      loadedJobId = id;
+      renderJobInstruction();
       const result = job.result ? ('【结果】\n' + job.result + '\n\n') : '';
       $('#jobsEvents').textContent = result + ((d.events || []).map(e => e.at + '  ' + e.type + '  ' + JSON.stringify(e.payload)).join('\n') || '没有事件');
-    } catch (e) { $('#jobsEvents').textContent = '读取失败：' + e.message; }
+    } catch (e) {
+      if (viewToken !== jobViewToken || selectedJobId !== id) return;
+      revokeJobInstructionForm();
+      $('#jobsEvents').textContent = '读取失败：' + e.message;
+    }
+  }
+
+  async function sendJobInstruction() {
+    const jobId = selectedJobId;
+    const job = selectedJob;
+    // 发送前必须仍是有效且已加载的表单绑定，不能靠按钮样式。
+    if (!jobId || !jobFormReady() || !job || job.action_type !== 'agent_step') return;
+    const store = instructionStore(jobId);
+    const text = normalizeInstruction(($('#jiText') || {}).value);
+    if (!text) {
+      setStoreReceipt(store, '补充指令不能为空。', 'warn');
+      renderJobInstruction();
+      return;
+    }
+    if (store.inFlight) return;
+    let rid = store.requestId;
+    if (!rid || store.text !== text) {
+      rid = newInstructionRequestId();
+      store.requestId = rid;
+      store.text = text;
+    }
+    store.draft = text;
+    store.inFlight = true;
+    setStoreReceipt(store, '发送中…', '');
+    renderJobInstruction();
+    const submitted = { requestId: rid, text: text };
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 15000);
+    try {
+      const r = await fetch('/api/jobs/' + encodeURIComponent(jobId) + '/instructions', {
+        method: 'POST',
+        signal: ctrl.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-DSH-Nonce': window.__DSH_NONCE__ || '',
+          'Idempotency-Key': submitted.requestId
+        },
+        body: JSON.stringify({ instruction: submitted.text, request_id: submitted.requestId })
+      });
+      const raw = await r.text();
+      let d = {};
+      try { d = JSON.parse(raw); } catch (e) {}
+      // 同一逻辑提交已变化时，旧响应不得改写新状态。
+      if (store.requestId !== submitted.requestId || store.text !== submitted.text) return;
+      if (r.status === 202 || (r.ok && d.delivery === 'pending_checkpoint')) {
+        const replay = d.idempotent_replay ? '（同一请求键回执）' : '';
+        setStoreReceipt(store, '已接收' + replay + '（由检查点交付）。', 'ok');
+        if (store.draft === submitted.text) {
+          store.draft = '';
+          if (selectedJobId === jobId && normalizeInstruction(($('#jiText') || {}).value) === submitted.text) {
+            $('#jiText').value = '';
+          }
+        }
+      } else if (r.status === 409 && d.error_code === 'IDEMPOTENCY_CONFLICT') {
+        setStoreReceipt(store, '同键冲突：该请求键已对应旧内容，本次内容未接收；草稿保留。', 'error');
+      } else if (r.status === 503 && d.error_code === 'NOT_ACCEPTED') {
+        setStoreReceipt(store, '明确未接收（可重试）；草稿和请求键保留。', 'warn');
+      } else if (r.status === 500 && d.error_code === 'ACCEPTANCE_UNKNOWN') {
+        setStoreReceipt(store, '结果不明：未确认收件，不自动重发。请点「查看事件核对」。草稿和请求键保留。', 'unknown');
+      } else if (r.status === 400) {
+        setStoreReceipt(store, '未接收（当前窗口不允许追加）；草稿和请求键保留。', 'warn');
+      } else if (r.status === 401 || r.status === 403) {
+        setStoreReceipt(store, '无权限提交补充指令；草稿和请求键保留。', 'error');
+      } else {
+        setStoreReceipt(store, '结果不明：服务端返回 HTTP ' + r.status + '，未确认收件；不自动重发。草稿和请求键保留。', 'unknown');
+      }
+    } catch (e) {
+      if (store.requestId !== submitted.requestId || store.text !== submitted.text) return;
+      if (e && e.name === 'AbortError') {
+        setStoreReceipt(store, '超时：结果不明，不自动重发。请点「查看事件核对」。草稿和请求键保留。', 'unknown');
+      } else {
+        setStoreReceipt(store, '网络或结果不明：不自动重发。请点「查看事件核对」。草稿和请求键保留。', 'unknown');
+      }
+    } finally {
+      clearTimeout(timer);
+      if (store.requestId === submitted.requestId && store.text === submitted.text) {
+        store.inFlight = false;
+      }
+      if (selectedJobId === jobId) renderJobInstruction();
+    }
+  }
+
+  async function checkJobInstructionEvents() {
+    const jobId = selectedJobId;
+    if (!jobId || !jobFormReady()) return;
+    const store = instructionStore(jobId);
+    if (!store.requestId || !store.text) {
+      setStoreReceipt(store, '没有可核对的本次逻辑提交；请先发送或重新选择作业。', 'warn');
+      if (selectedJobId === jobId) renderJobInstruction();
+      return;
+    }
+    // 查询前固定作业、键、规范化内容；回包只认这一份提交。
+    const submitted = { requestId: store.requestId, text: store.text };
+    const token = ++store.checkToken;
+    const viewToken = jobViewToken;
+    try {
+      const r = await fetch('/api/jobs/' + encodeURIComponent(jobId) + '/events');
+      const d = await r.json();
+      if (viewToken !== jobViewToken || !jobFormReady() || selectedJobId !== jobId ||
+          store.requestId !== submitted.requestId || store.text !== submitted.text ||
+          store.checkToken !== token) return;
+      const match = (d.events || []).find(e => {
+        const p = e.payload || {};
+        return e.type === 'instruction_received' &&
+          String(p.request_id || '') === submitted.requestId &&
+          normalizeInstruction(p.instruction) === submitted.text;
+      });
+      const draftNow = normalizeInstruction(selectedJobId === jobId
+        ? ($('#jiText') || {}).value : store.draft);
+      if (!match) {
+        setStoreReceipt(store, '事件核对：未找到匹配本作业、本次请求键与内容的收件记录；不自动重发。', 'warn');
+      } else if (draftNow !== submitted.text) {
+        // 冲突后/用户改稿后撞见旧内容收件：只报告旧提交，不能认新草稿。
+        setStoreReceipt(store, '事件核对：匹配到该请求键的旧内容收件；当前草稿不同，未视为当前内容已收。', 'warn');
+      } else {
+        setStoreReceipt(store, '已接收（事件核对匹配本作业、请求键与内容；由检查点交付）。', 'ok');
+        if (store.draft === submitted.text) {
+          store.draft = '';
+          if (selectedJobId === jobId && normalizeInstruction(($('#jiText') || {}).value) === submitted.text) {
+            $('#jiText').value = '';
+          }
+        }
+      }
+    } catch (e) {
+      if (viewToken !== jobViewToken || !jobFormReady() || selectedJobId !== jobId ||
+          store.requestId !== submitted.requestId || store.text !== submitted.text ||
+          store.checkToken !== token) return;
+      setStoreReceipt(store, '事件核对失败：结果仍未确认；不自动重发。', 'warn');
+    }
+    if (jobFormReady() && selectedJobId === jobId) renderJobInstruction();
   }
   async function jobAction(id, action, body) {
     try {
@@ -2837,6 +3113,11 @@
   $('#jobsClose').onclick = closeJobs;
   $('#jobsMask').onclick = (e) => { if (e.target.id === 'jobsMask') closeJobs(); };
   $('#jobsRefresh').onclick = loadJobs;
+  $('#jiSend').onclick = sendJobInstruction;
+  $('#jiCheck').onclick = checkJobInstructionEvents;
+  $('#jiText').addEventListener('input', () => {
+    if (jobFormReady()) instructionStore(selectedJobId).draft = $('#jiText').value;
+  });
   $('#jobsRun').onclick = async () => {
     try {
       const r = await fetch('/api/jobs/worker/run', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({confirm:true})});
