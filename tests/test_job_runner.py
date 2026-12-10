@@ -646,6 +646,76 @@ class JobRunnerTest(unittest.TestCase):
         self.assertEqual(len([a for a in EG.audit_recent(100)
                               if a.get("action") == "job_instruction"]), 1)
 
+    def test_repeated_shutdown_while_restart_waiting_does_not_late_start(self):
+        job = J.create("等待期间再次关停")
+        J.add_instruction(job["id"], "再次关停后接手", request_id="double-stop")
+        real_project = J.project_instruction_audits
+        first_scan = threading.Event()
+        release_first = threading.Event()
+        final_scan_done = threading.Event()
+        scan_lock = threading.Lock()
+        scans = []
+        first = [True]
+
+        def instrumented_project(limit=20):
+            with scan_lock:
+                scans.append(threading.current_thread())
+                block = first[0]
+                if block:
+                    first[0] = False
+            if block:
+                first_scan.set()
+                release_first.wait(5)
+                return 0
+            done = real_project(limit=limit)
+            final_scan_done.set()
+            return done
+
+        old_thread = wait_thread = final_thread = None
+        patcher = mock.patch.object(J, "project_instruction_audits",
+                                    side_effect=instrumented_project)
+        patcher.start()
+        try:
+            self.assertTrue(J.start_audit_projection(limit=2, interval=0.05))
+            old_thread = J._AUDIT_THREAD
+            self.assertIsNotNone(old_thread)
+            self.assertTrue(first_scan.wait(5), "old generation did not scan")
+            # 旧代被阻塞；stop 超时后开等待代。
+            J.stop_audit_projection(timeout=0.05)
+            self.assertTrue(J.start_audit_projection(limit=2, interval=0.05))
+            wait_thread = J._AUDIT_THREAD
+            self.assertIsNotNone(wait_thread)
+            self.assertIsNot(wait_thread, old_thread)
+            # 等待代还在等旧代时再次关停；仍未放行旧代。
+            J.stop_audit_projection(timeout=0.05)
+            # 再次显式启动最终代；它必须等旧代+等待代都退出。
+            self.assertTrue(J.start_audit_projection(limit=2, interval=0.05))
+            final_thread = J._AUDIT_THREAD
+            self.assertIsNotNone(final_thread)
+            self.assertIsNot(final_thread, wait_thread)
+            self.assertEqual(len(J.audit_projection_status()["pending"]), 1)
+            release_first.set()
+            self.assertTrue(final_scan_done.wait(8), "final generation did not scan")
+            J.stop_audit_projection(timeout=2)
+            self.assertEqual(J.audit_projection_status()["pending"], [])
+            self.assertEqual(len([a for a in EG.audit_recent(100)
+                                  if a.get("action") == "job_instruction"]), 1)
+            # 线程身份证据：旧代与最终代扫描；等待代从未扫描。
+            self.assertIn(old_thread, scans)
+            self.assertNotIn(wait_thread, scans)
+            self.assertIn(final_thread, scans)
+        finally:
+            # 断言失败也必须释放同步点、通知停止并等待线程退出。
+            release_first.set()
+            try:
+                J.stop_audit_projection(timeout=2)
+            except Exception:
+                pass
+            for thread in (old_thread, wait_thread, final_thread):
+                if thread is not None:
+                    thread.join(2)
+            patcher.stop()
+
     def test_audit_committed_but_pending_state_recovers_without_duplicate(self):
         job = J.create("投影恢复")
         out = J.add_instruction(job["id"], "恢复内容", request_id="recover-key")
