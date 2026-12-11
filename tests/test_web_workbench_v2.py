@@ -62,6 +62,17 @@ class WorkbenchV2ContractTest(unittest.TestCase):
         self.assertNotIn("const last = s && s.messages[s.messages.length - 1];", stop)
         self.assertIn("last.content = (last.content || '') + '\\n\\n（已停止）';", stop)
 
+    def test_single_fallback_owner_per_main_generation(self):
+        self.assertIn("let fallbackStarted = false;", self.text)
+        self.assertIn("function startFallback()", self.text)
+        self.assertIn("if (!genLive() || doneSeen || fallbackStarted) return false;", self.text)
+        self.assertIn("fallbackStarted = true;", self.text)
+        self.assertIn("if (!genLive() || fallbackStarted) return;", self.text)
+        self.assertIn("if (ctrl.signal.aborted || !genLive() || fallbackStarted) return;",
+                      self.text)
+        self.assertIn("else startFallback();", self.text)
+        self.assertNotIn("fallbackStarted = true; clearFallback(); nonStream(text);", self.text)
+
     def test_both_approval_links(self):
         self.assertIn('<a href="/approvals">待审批</a>', self.text)
         self.assertIn('<a href="/files">文件审批</a>', self.text)

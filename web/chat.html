@@ -1833,20 +1833,26 @@
     gen.ctrl = ctrl;
     stream = { close() { try { ctrl.abort(); } catch (e) {} } };
     let doneSeen = false;
+    let fallbackStarted = false;
+    let gotDelta = false;
+    // 所有回退出口共享这一次性入口：先切所有权，再异步发请求。
+    function startFallback() {
+      if (!genLive() || doneSeen || fallbackStarted) return false;
+      fallbackStarted = true;
+      if (stream) { stream.close(); stream = null; }
+      nonStream(text);
+      return true;
+    }
     const hardTimer = setTimeout(() => {
-      if (!genLive() || doneSeen) return;
+      if (!genLive() || doneSeen || fallbackStarted) return;
       if (stream) { stream.close(); stream = null; }
       if (!ai.content) ai.content = '连接超时，已恢复输入，可以再试一次。';
       finish(gen);
     }, 120000);
     gen.timers.add(hardTimer);
-    let gotDelta = false;
-    let fallbackStarted = false;
     const fallbackTimer = setTimeout(() => {
-      if (!genLive() || doneSeen || gotDelta || fallbackStarted) return;
-      fallbackStarted = true;
-      if (stream) { stream.close(); stream = null; }
-      nonStream(text);
+      if (!genLive() || doneSeen || gotDelta) return;
+      startFallback();
     }, 12000);
     gen.timers.add(fallbackTimer);
     const clearFallback = () => {
@@ -1854,7 +1860,7 @@
       gen.timers.delete(fallbackTimer);
     };
     const dispatch = (name, raw) => {
-      if (!genLive()) return;
+      if (!genLive() || fallbackStarted) return;
       try {
         const d = JSON.parse(raw || '{}');
         if (name === 'status') { if (d.text) toast(d.text, 8000); return; }
@@ -1907,17 +1913,17 @@
             dispatch(name, data);
           }
         }
-        if (!genLive()) return;
+        if (!genLive() || fallbackStarted) return;
         if (!doneSeen) {
           clearTimeout(hardTimer);
           if (gotDelta || ai.content) finish(gen);
-          else nonStream(text);
+          else startFallback();
         }
       } catch (e) {
-        if (ctrl.signal.aborted || !genLive()) return;
+        if (ctrl.signal.aborted || !genLive() || fallbackStarted) return;
         clearTimeout(hardTimer);
         if (gotDelta || ai.content) { clearFallback(); finish(gen); return; }
-        fallbackStarted = true; clearFallback(); nonStream(text);
+        startFallback();
       }
     })();
   }
