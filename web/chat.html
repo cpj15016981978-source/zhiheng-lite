@@ -85,6 +85,82 @@
   .side-nav { display:flex; gap:8px; padding:10px 14px; border-top:1px solid var(--line); }
   .side-nav a { color:var(--accent); font-size:12px; text-decoration:none; }
   .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .settings-gear {
+    position: fixed; left: 14px; bottom: 14px; z-index: 80;
+    width: 34px; height: 34px; border-radius: 50%;
+    border: 1px solid var(--line); background: #101c25; color: var(--muted);
+    cursor: pointer; font-size: 17px; line-height: 1;
+  }
+  .settings-gear:hover { color: var(--accent); border-color: var(--accent2); }
+  .model-wrap, .voice-wrap { position: relative; }
+  .model-current { display: flex; align-items: center; gap: 4px; max-width: 220px; }
+  .model-current .caret { font-size: 9px; opacity: .7; }
+  .model-menu {
+    display: none; position: absolute; right: 0; top: calc(100% + 6px); z-index: 100;
+    background: #0d1820; border: 1px solid var(--line); border-radius: 9px; padding: 6px;
+  }
+  .model-menu.show { display: block; }
+  .model-menu select { max-width: 250px; }
+  .voice-menu {
+    position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 100;
+    min-width: 130px; padding: 5px; background: #0d1820; border: 1px solid var(--line);
+    border-radius: 9px; display: flex; flex-direction: column; gap: 3px;
+  }
+  .voice-menu[hidden] { display: none; }
+  .voice-menu button { text-align: left; border: 0; background: transparent; color: var(--text); padding: 6px 8px; border-radius: 6px; cursor: pointer; font-size: 12px; }
+  .voice-menu button:hover { background: var(--panel); color: var(--accent); }
+  .composer-main-row .spacer { flex: 1; }
+  .send-slot { display: inline-flex; align-items: center; }
+  .send-slot .send, .send-slot .stop { margin-left: 0; }
+  .send-slot .followup { padding: 8px 10px; font-size: 12px; }
+  .send-slot .followup[hidden] { display: none !important; }
+  .composer-main-row .mic-btn { font-size: 15px; padding: 4px 8px; }
+  .composer-main-row .voice-caret { padding: 4px 5px; color: var(--muted); }
+  .composer-main-row .net-btn { font-size: 11px; }
+  .settings-links { display: flex; flex-wrap: wrap; gap: 8px 14px; padding: 10px 0 4px; border-top: 1px solid var(--line); font-size: 12px; }
+  .settings-links a { color: var(--accent); text-decoration: none; }
+  .settings-links button { padding: 0; border: 0; background: transparent; color: var(--accent); font-size: 12px; cursor: pointer; }
+  .rail-job { flex: 0 0 auto; max-height: 46%; overflow: auto; padding: 8px 12px 10px; border-top: 1px solid var(--line); }
+  .rail-job .job-instruction { margin: 0; }
+  .task-rail-head a.ghost { text-decoration: none; font-size: 11px; }
+  .app.left-collapsed .sidebar { display: none; }
+  .task-rail {
+    width: 320px; flex: 0 0 320px; min-width: 0; background: #0d1820;
+    border-left: 1px solid var(--line); display: flex; flex-direction: column;
+    overflow: hidden;
+  }
+  .app.task-collapsed .task-rail { display: none; }
+  .task-rail-head {
+    height: 58px; flex: 0 0 auto; padding: 0 14px; display: flex;
+    align-items: center; gap: 8px; border-bottom: 1px solid var(--line);
+  }
+  .task-rail-head b { flex: 1; font-size: 13px; }
+  .task-rail-head button, .task-rail-actions button { border: 1px solid var(--line); background: transparent; color: var(--muted); border-radius: 7px; padding: 4px 8px; cursor: pointer; font-size: 11px; }
+  .task-rail-head button:hover, .task-rail-actions button:hover { border-color: var(--accent2); color: var(--accent); }
+  .task-rail-list { overflow: auto; max-height: 38%; padding: 8px; border-bottom: 1px solid var(--line); }
+  .task-item { padding: 7px 8px; border-radius: 7px; cursor: pointer; font-size: 12px; color: var(--muted); border: 1px solid transparent; }
+  .task-item:hover, .task-item.active { color: var(--text); background: var(--panel); border-color: var(--line); }
+  .task-item b { display: block; color: var(--text); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .task-item small { font-size: 10px; }
+  .task-detail { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px; }
+  .task-detail h3 { font-size: 13px; margin: 0 0 5px; overflow-wrap: anywhere; }
+  .task-detail .muted { font-size: 11px; }
+  .task-kv { display: flex; gap: 8px; justify-content: space-between; border-bottom: 1px solid #1a2b36; padding: 4px 0; font-size: 11px; }
+  .task-kv span:first-child { color: var(--muted); }
+  .task-events { margin-top: 8px; background: #091117; border: 1px solid var(--line); border-radius: 8px; padding: 7px; font: 10px/1.5 Consolas, monospace; white-space: pre-wrap; color: var(--muted); max-height: 190px; overflow: auto; }
+  .task-rail-actions { padding: 8px 12px 12px; border-top: 1px solid var(--line); display: flex; gap: 6px; flex-wrap: wrap; }
+  .task-rail-actions button.primary { border-color: var(--accent2); color: var(--accent); }
+  @media (max-width: 980px) {
+    .app { flex-direction: column; }
+    .sidebar { position: fixed; z-index: 60; left: 0; top: 0; bottom: 0; width: min(280px, 86vw); flex-basis: auto; box-shadow: 10px 0 30px rgba(0,0,0,.45); }
+    .app.left-collapsed .sidebar { display: none; }
+    .task-rail { position: fixed; z-index: 60; right: 0; top: 0; bottom: 0; width: min(340px, 94vw); flex-basis: auto; box-shadow: -10px 0 30px rgba(0,0,0,.45); }
+    .app.task-collapsed .task-rail { display: none; }
+    .main { min-height: 0; }
+    .top { gap: 6px; padding: 8px 10px; }
+    .top .title { font-size: 13px; }
+    .more-wrap .ghost { padding: 4px 6px; }
+  }
   .top {
     position: relative; z-index: 30;
     height: 58px; display: flex; align-items: center; gap: 12px;
@@ -394,26 +470,29 @@
     <div class="side-search"><input id="sessionSearch" placeholder="搜索对话…" /></div>
     <label class="arch-toggle"><input type="checkbox" id="showArchived" /> 显示归档</label>
     <div class="sessions" id="sessions"></div>
-    <div class="side-nav"><a href="/files">文件审批</a><a href="/coordinator">协调者</a><a href="/privacy">隐私</a><a href="/capabilities">能力</a></div>
-    <div class="side-foot">知衡记得你，月白回答你。</div>
   </aside>
+  <button class="settings-gear" id="settingsGear" title="设置" aria-label="设置">⚙</button>
 
   <main class="main">
     <header class="top">
+      <button class="ghost" id="leftToggle" title="收起/展开会话栏" aria-label="收起或展开会话栏" aria-expanded="true">☰</button>
       <div class="title" id="chatTitle">新对话</div>
-      <span class="pill" id="modePill">月白 · 标准</span>
+      <span class="pill" id="modePill" style="display:none">月白 · 标准</span>
       <span class="spacer"></span>
-      <div class="more-wrap">
-        <a class="ghost" href="/memory" title="记忆健康" style="text-decoration:none">记忆</a>
-        <button class="ghost" id="moreBtn" title="设置与更多">⋯</button>
-        <div class="more-menu" id="moreMenu">
-          <button id="themeBtn">主题：暖白</button>
-          <button id="regen">重新生成</button>
-          <button id="exportBtn">导出</button>
-          <button id="settingsBtn">设置</button>
+      <div class="model-wrap">
+        <button class="ghost model-current" id="modelBtn" title="当前模型 / 切换">
+          <span id="modelMeta">模型未验证</span><span class="caret">▾</span>
+        </button>
+        <div class="model-menu" id="modelMenu">
+          <select id="modelSelect" title="当前模型；不改变联网总闸">
+            <option value="low">免费本地</option>
+            <option value="balanced">本地增强</option>
+            <option value="hybrid">混合 · 本地优先/API兜底</option>
+            <option value="cloud">API 模式</option>
+          </select>
         </div>
       </div>
-      <span class="meta" id="modelMeta">连接中…</span>
+      <button class="ghost" id="taskRailToggle" title="任务" aria-label="任务" aria-expanded="true">任务</button>
     </header>
 
     <section class="messages" id="messages">
@@ -441,27 +520,59 @@
              accept=".txt,.md,.py,.json,.csv,.log,.yaml,.yml,.html,.js,.ts,.sql,.pdf,.docx,.pptx,.xlsx,.xlsm,.png,.jpg,.jpeg,.webp,.bmp" />
       <div class="box">
         <textarea id="input" rows="1" placeholder="给月白发消息…（Enter 发送，Shift+Enter 换行）"></textarea>
-        <div class="row">
-          <button class="ghost" id="attachBtn">＋附件</button>
-          <button class="ghost" id="voiceBtn">按住说话</button>
-          <button class="ghost" id="streamVoiceBtn" title="边说边识别">连续听</button>
-          <button class="ghost" id="meetingBtn" title="会议转写，结束生成纪要">会议</button>
-          <button class="ghost" id="ttsBtn" title="让月白把回答念出来">朗读关</button>
-          <button class="ghost" id="streamBtn" title="边生成边念">流式关</button>
-          <button class="ghost" id="searchBtn" title="只控制本次搜索是否联网；总闸在设置">本次联网</button>
-          <span class="hint">AI 也会犯错，重要信息请核实</span>
-          <select class="model-select" id="modelSelect" title="模型选择；不改变联网总闸">
-            <option value="low">免费本地</option>
-            <option value="balanced">本地增强</option>
-            <option value="hybrid">混合 · 本地优先/API兜底</option>
-            <option value="cloud">API 模式</option>
-          </select>
-          <button class="send" id="send">发送</button>
-          <button class="stop" id="stop">停止</button>
+        <div class="row composer-main-row">
+          <button class="ghost" id="attachBtn" title="添加附件">＋</button>
+          <button class="ghost mic-btn" id="voiceBtn" title="按住说话" aria-label="按住说话">🎙</button>
+          <div class="voice-wrap">
+            <button class="ghost voice-caret" id="voiceMenuBtn" title="语音与朗读选项" aria-label="语音与朗读选项">▾</button>
+            <div class="voice-menu" id="voiceMenu" hidden>
+              <button id="streamVoiceBtn" title="边说边识别">连续听</button>
+              <button id="meetingBtn" title="会议转写，结束生成纪要">会议</button>
+              <button id="ttsBtn" title="让月白把回答念出来">朗读关</button>
+              <button id="streamBtn" title="边生成边念">流式关</button>
+            </div>
+          </div>
+          <button class="ghost net-btn" id="searchBtn" title="只控制本次搜索是否联网；总闸在设置">本次联网：关</button>
+          <span class="spacer"></span>
+          <div class="send-slot">
+            <button class="send" id="send">发送</button>
+            <button class="send followup" id="followupBtn" hidden>发送追问</button>
+            <button class="stop" id="stop">停止</button>
+          </div>
         </div>
       </div>
     </div>
   </main>
+  <aside class="task-rail" id="taskRail" aria-label="任务">
+    <div class="task-rail-head">
+      <b>任务</b>
+      <a class="ghost" href="/coordinator" title="协调者">协调者</a>
+      <button id="taskRailRefresh" title="刷新任务">刷新</button>
+      <button id="taskRailClose" title="收起任务栏" aria-label="收起任务栏">×</button>
+    </div>
+    <div id="taskRailList" class="task-rail-list">
+      <div class="muted" style="font-size:11px;padding:8px">尚未读取任务。</div>
+    </div>
+    <div class="task-detail" id="taskRailDetail">
+      <div class="muted" style="font-size:11px">选择一条真实任务查看事件、收件与执行证据。</div>
+    </div>
+    <div class="rail-job" id="taskRailJob">
+      <div id="jobInstruction" class="job-instruction" hidden>
+        <div class="ji-head">
+          <b id="jiTitle">补充指令</b>
+          <span class="muted" id="jiJobId"></span>
+        </div>
+        <div id="jiUnsupported" class="muted" style="font-size:11px" hidden>该作业不是 agent_step，不能追加补充指令。</div>
+        <textarea id="jiText" maxlength="4000" placeholder="只发给当前选中的 agent_step 作业；不会发送到普通聊天。"></textarea>
+        <div class="code-row" style="margin-top:6px">
+          <button id="jiSend">发送补充指令</button>
+          <button class="ghost" id="jiCheck">查看事件核对</button>
+          <span id="jiHint" class="muted" style="font-size:11px;flex:1">补充指令只会在安全检查点被消费，不代表已执行。</span>
+        </div>
+        <div id="jiReceipt" class="ji-receipt" hidden></div>
+      </div>
+    </div>
+  </aside>
 </div>
 <div class="settings-mask" id="roiMask">
   <div class="settings-card code-card" style="width:min(780px,94vw)">
@@ -531,20 +642,6 @@
     <div id="jobsList" class="code-out" style="max-height:260px">加载中…</div>
     <div class="muted" style="font-size:11px;margin:6px 0 2px">事件流</div>
     <div id="jobsEvents" class="code-out" style="max-height:180px;font-size:11px">点一条作业看事件。</div>
-    <div id="jobInstruction" class="job-instruction" hidden>
-      <div class="ji-head">
-        <b id="jiTitle">补充指令</b>
-        <span class="muted" id="jiJobId"></span>
-      </div>
-      <div id="jiUnsupported" class="muted" style="font-size:11px" hidden>该作业不是 agent_step，不能追加补充指令。</div>
-      <textarea id="jiText" maxlength="4000" placeholder="只发给当前选中的 agent_step 作业；不会发送到普通聊天。"></textarea>
-      <div class="code-row" style="margin-top:6px">
-        <button id="jiSend">发送补充指令</button>
-        <button class="ghost" id="jiCheck">查看事件核对</button>
-        <span id="jiHint" class="muted" style="font-size:11px;flex:1">补充指令只会在安全检查点被消费，不代表已执行。</span>
-      </div>
-      <div id="jiReceipt" class="ji-receipt" hidden></div>
-    </div>
     <div class="code-row" style="margin-top:8px">
       <button class="ghost" id="jobsRefresh">刷新</button>
       <button class="ghost" id="jobsAdd">新建作业</button>
@@ -750,7 +847,23 @@
     <div class="setting-row"><span>允许联网（总闸）</span><button class="ghost" id="networkBtn">读取中…</button><span id="networkMsg" class="muted">网页/API 共用</span></div>
     <div class="setting-row"><span>开机自启</span><button class="ghost" id="autostartBtn">读取中…</button><span id="autostartMsg" class="muted"></span></div>
     <div class="setting-row"><span>最近备份</span><button class="ghost" id="backupNow">立即备份</button><span id="backupMsg" class="muted"></span></div>
+    <div class="settings-links">
+      <a href="/approvals">待审批</a>
+      <a href="/files">文件审批</a>
+      <a href="/privacy">隐私</a>
+      <a href="/capabilities">能力</a>
+      <a href="/memory">记忆</a>
+      <button class="ghost" id="themeBtn">主题：暖白</button>
+    </div>
     <div class="settings-foot">Key 只在后端环境变量里，这里只显示是否配置，不显示 Key。</div>
+  </div>
+</div>
+<div id="legacyUi" hidden>
+  <button id="moreBtn"></button>
+  <div id="moreMenu">
+    <button id="regen"></button>
+    <button id="exportBtn"></button>
+    <button id="settingsBtn"></button>
   </div>
 </div>
 <div class="toast" id="toast"></div>
@@ -762,6 +875,7 @@
   const emptyEl = $('#empty');
   const inputEl = $('#input');
   const sendBtn = $('#send');
+  const followupBtn = $('#followupBtn');
   const stopBtn = $('#stop');
   const titleEl = $('#chatTitle');
   const modelMeta = $('#modelMeta');
@@ -793,6 +907,7 @@
   let state = load();
   let stream = null;
   let streaming = false;
+  let mainGeneration = null;
   let sessionQuery = '';
   let showArchived = false;
   let quoted = null;
@@ -902,20 +1017,42 @@
   function active() {
     return state.sessions.find(s => s.id === state.active) || null;
   }
+  // 仅当前窗口内的未发送草稿，按会话隔离；不写 localStorage/后端。
+  const sessionDrafts = new Map();
+  function saveComposerDraft() {
+    if (state.active) sessionDrafts.set(String(state.active), inputEl.value);
+  }
+  function restoreComposerDraft(id) {
+    inputEl.value = sessionDrafts.get(String(id)) || '';
+    autoGrow();
+    updateFollowupButton();
+    inputEl.focus();
+  }
   function newSession() {
+    saveComposerDraft();
     const s = { id: uid(), title: '新对话', messages: [], updated: now() };
     state.sessions.unshift(s);
     state.active = s.id;
     state.sessions = state.sessions.slice(0, 30);
     save(); renderAll();
-    inputEl.focus();
+    restoreComposerDraft(s.id);
   }
-  function selectSession(id) { state.active = id; save(); renderAll(); }
+  function selectSession(id) {
+    if (state.active === id) return;
+    saveComposerDraft();
+    state.active = id;
+    save(); renderAll();
+    restoreComposerDraft(id);
+  }
   function deleteSession(id, ev) {
     ev.stopPropagation();
+    const wasActive = state.active === id;
+    if (wasActive) saveComposerDraft();
     state.sessions = state.sessions.filter(s => s.id !== id);
-    if (state.active === id) state.active = state.sessions[0]?.id || null;
+    sessionDrafts.delete(String(id));
+    if (wasActive) state.active = state.sessions[0]?.id || null;
     save(); renderAll();
+    if (wasActive) restoreComposerDraft(state.active);
     fetch('/api/conversations/delete', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id })
@@ -1025,10 +1162,15 @@
         (s.pinned ? '📌' : '⇧') + '</button>' +
         '<button class="ren" title="重命名">✎</button>' +
         '<button class="arch" title="' + (s.archived ? '取消归档' : '归档（只藏不删）') + '">' + (s.archived ? '▣' : '□') + '</button>' +
+        '<button class="exp" title="导出此会话">⇩</button>' +
         '<button class="del" title="删除">×</button></span>';
       d.querySelector('.pin').onclick = (e) => togglePin(s.id, e);
       d.querySelector('.ren').onclick = (e) => renameSession(s.id, e);
       d.querySelector('.arch').onclick = (e) => toggleArchive(s.id, e);
+      d.querySelector('.exp').onclick = (e) => {
+        e.stopPropagation();
+        exportSession(s.id);
+      };
       d.querySelector('.del').onclick = (e) => deleteSession(s.id, e);
       sessionsEl.appendChild(d);
     }
@@ -1102,6 +1244,14 @@
         '<div class="content">' + md(m.content) + '</div></div></div>';
       row.querySelector('.msgcopy').onclick = () => copyMessage(m.content);
       row.querySelector('.msgquote').onclick = () => setQuote(m);
+      if (m.role !== 'user' && m === s.messages[s.messages.length - 1]) {
+        const regen = document.createElement('button');
+        regen.className = 'msgcopy msgregen';
+        regen.title = '重新生成最后一条回答';
+        regen.textContent = '重新生成';
+        regen.onclick = () => regenerate();
+        row.querySelector('.body').insertBefore(regen, row.querySelector('.bubble'));
+      }
       messagesEl.appendChild(row);
     }
     messagesEl.scrollTop = messagesEl.scrollHeight;
@@ -1366,11 +1516,19 @@
     meetingOn = false;
     autoGrow(); inputEl.focus();
   }
+  function updateFollowupButton() {
+    if (!followupBtn) return;
+    const show = !!streaming && !!inputEl.value.trim();
+    followupBtn.hidden = !show;
+  }
+
   function setStreaming(on) {
     streaming = on;
-    // 连续对话：生成中仍允许输入/发送；停止按钮只停当前主分析流。
+    // 生成中同一位置：停止 + 输入非空时紧凑「发送追问」；两者都走原逻辑。
     sendBtn.disabled = false;
+    sendBtn.style.display = on ? 'none' : 'inline-block';
     stopBtn.style.display = on ? 'inline-block' : 'none';
+    updateFollowupButton();
     inputEl.disabled = false;
   }
 
@@ -1478,7 +1636,7 @@
   async function officeInChat(task, raw) {
     const items = attachments.map(a => ({name:a.name, text:a.text}));
     const names = attachments.map(a => a.name).join('、');
-    inputEl.value = ''; autoGrow(); attachments = []; renderFiles(); clearQuote();
+    inputEl.value = ''; autoGrow(); updateFollowupButton(); attachments = []; renderFiles(); clearQuote();
     appendMessage('user', raw + (names ? '\n[附件：' + names + ']' : ''));
     const ai = {role:'ai', content:'处理中…'}; active().messages.push(ai); renderMessages();
     setStreaming(true);
@@ -1497,7 +1655,7 @@
     const s = active();
     const text = String(raw || '').trim();
     if (!text) return;
-    inputEl.value = ''; autoGrow(); clearQuote();
+    inputEl.value = ''; autoGrow(); updateFollowupButton(); clearQuote();
     appendMessage('user', text);
     const ai = { role: 'ai', content: '', reasoning: '' };
     s.messages.push(ai);
@@ -1538,6 +1696,7 @@
       if (stream) {
         if (attachments.length || localSearchOn || webOn) {
           toast('分析进行中暂不支持附件/搜索；请先发纯文本，或等分析完成');
+          updateFollowupButton();
           return;
         }
         await sendConcurrent(raw);
@@ -1606,12 +1765,16 @@
     const text = [quoteLine, searchText, attachmentText].filter(Boolean).join('\n\n');
     if (!text) return;
     if (!active()) newSession();
-    inputEl.value = ''; autoGrow();
+    inputEl.value = ''; autoGrow(); updateFollowupButton();
     attachments = []; renderFiles(); clearQuote();
     appendMessage('user', text);
     const s = active();
     const ai = { role: 'ai', content: '', reasoning: '' };
     s.messages.push(ai);
+    const gen = {sessionId: s.id, message: ai, active: true,
+      ctrl: null, fallbackCtrl: null, timers: new Set()};
+    mainGeneration = gen;
+    const genLive = () => gen === mainGeneration && gen.active;
     renderMessages();
     setStreaming(true);
     if (streamSpeak) { try { speechSynthesis.cancel(); } catch (e) {} streamBuf = ''; }
@@ -1635,8 +1798,11 @@
     }
 
     async function nonStream(finalText) {
+      if (!genLive()) return;
       const ctl = new AbortController();
+      gen.fallbackCtrl = ctl;
       const timer = setTimeout(() => ctl.abort(), 90000);
+      gen.timers.add(timer);
       try {
         const r = await fetch('/api/chat', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1644,13 +1810,16 @@
           signal: ctl.signal
         });
         const d = await r.json();
+        if (!genLive()) return;
         ai.content = d.response || d.error || '（没有返回）';
         ai.trace = d.trace || null;
       } catch (e) {
+        if (!genLive()) return;
         if (!ai.content) ai.content = '连接超时或失败：' + e.message;
       } finally {
         clearTimeout(timer);
-        finish();
+        gen.timers.delete(timer);
+        if (genLive()) finish(gen);
       }
     }
 
@@ -1660,25 +1829,38 @@
       return;
     }
 
-    let ctrl = new AbortController();
+    const ctrl = new AbortController();
+    gen.ctrl = ctrl;
     stream = { close() { try { ctrl.abort(); } catch (e) {} } };
     let doneSeen = false;
-    const hardTimer = setTimeout(() => {
-      if (doneSeen) return;
-      if (stream) { stream.close(); stream = null; }
-      if (!ai.content) ai.content = '连接超时，已恢复输入，可以再试一次。';
-      finish();
-    }, 120000);
-    let gotDelta = false;
     let fallbackStarted = false;
-    const fallbackTimer = setTimeout(() => {
-      if (doneSeen || gotDelta || fallbackStarted) return;
+    let gotDelta = false;
+    // 所有回退出口共享这一次性入口：先切所有权，再异步发请求。
+    function startFallback() {
+      if (!genLive() || doneSeen || fallbackStarted) return false;
       fallbackStarted = true;
       if (stream) { stream.close(); stream = null; }
       nonStream(text);
+      return true;
+    }
+    const hardTimer = setTimeout(() => {
+      if (!genLive() || doneSeen || fallbackStarted) return;
+      if (stream) { stream.close(); stream = null; }
+      if (!ai.content) ai.content = '连接超时，已恢复输入，可以再试一次。';
+      finish(gen);
+    }, 120000);
+    gen.timers.add(hardTimer);
+    const fallbackTimer = setTimeout(() => {
+      if (!genLive() || doneSeen || gotDelta) return;
+      startFallback();
     }, 12000);
-    const clearFallback = () => clearTimeout(fallbackTimer);
+    gen.timers.add(fallbackTimer);
+    const clearFallback = () => {
+      clearTimeout(fallbackTimer);
+      gen.timers.delete(fallbackTimer);
+    };
     const dispatch = (name, raw) => {
+      if (!genLive() || fallbackStarted) return;
       try {
         const d = JSON.parse(raw || '{}');
         if (name === 'status') { if (d.text) toast(d.text, 8000); return; }
@@ -1692,11 +1874,13 @@
         }
         if (name === 'done') {
           clearFallback();
-          const tu = d.trace && d.trace.tool_use;
-          const cur = active();
-          const last = cur && cur.messages[cur.messages.length - 1];
-          if (last && last.role === 'ai') { last.tool = tu && tu.used ? (tu.tool || 'tool') : last.tool; last.trace = d.trace || last.trace; }
-          streamFlush(); doneSeen = true; clearTimeout(hardTimer); finish();
+          const session = liveMainSession(gen);
+          if (session && gen.message && gen.message.role === 'ai') {
+            const tu = d.trace && d.trace.tool_use;
+            gen.message.tool = tu && tu.used ? (tu.tool || 'tool') : gen.message.tool;
+            gen.message.trace = d.trace || gen.message.trace;
+          }
+          streamFlush(); doneSeen = true; clearTimeout(hardTimer); finish(gen);
           return;
         }
         if (name === 'error' && d.error) ai.reasoning += '\n[流式错误] ' + d.error;
@@ -1708,12 +1892,14 @@
           method: 'POST', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({text, model: model || ''}), signal: ctrl.signal
         });
+        if (!genLive()) return;
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
         const reader = resp.body.getReader();
         const dec = new TextDecoder();
         let buf = '';
         while (true) {
           const {done, value} = await reader.read();
+          if (!genLive()) return;
           if (done) break;
           buf += dec.decode(value, {stream: true});
           let cut;
@@ -1727,39 +1913,85 @@
             dispatch(name, data);
           }
         }
+        if (!genLive() || fallbackStarted) return;
         if (!doneSeen) {
           clearTimeout(hardTimer);
-          if (gotDelta || ai.content) finish();
-          else nonStream(text);
+          if (gotDelta || ai.content) finish(gen);
+          else startFallback();
         }
       } catch (e) {
-        if (ctrl.signal.aborted) return;
+        if (ctrl.signal.aborted || !genLive() || fallbackStarted) return;
         clearTimeout(hardTimer);
-        if (gotDelta || ai.content) { clearFallback(); finish(); return; }
-        fallbackStarted = true; clearFallback(); nonStream(text);
+        if (gotDelta || ai.content) { clearFallback(); finish(gen); return; }
+        startFallback();
       }
     })();
   }
 
-  function finish() {
-    if (stream) { stream.close(); stream = null; }
-    const s = active();
-    const last = s && s.messages[s.messages.length - 1];
-    if (last && last.role === 'ai') last.content = last.content || '（没有内容）';
+  function clearMainTimers(gen) {
+    if (!gen || !gen.timers) return;
+    for (const t of gen.timers) clearTimeout(t);
+    gen.timers.clear();
+  }
+
+  function liveMainSession(gen) {
+    if (!gen || !gen.message) return null;
+    const s = state.sessions.find(x => String(x.id) === String(gen.sessionId));
+    if (!s || !Array.isArray(s.messages) || !s.messages.includes(gen.message)) return null;
+    return s;
+  }
+
+  function invalidateMainGeneration(gen) {
+    if (!gen) return;
+    // 先令旧 generation 失效，后续任何回调/计时器/晚到回包都不得再生效。
+    gen.active = false;
+    clearMainTimers(gen);
+    try { if (gen.ctrl) gen.ctrl.abort(); } catch (e) {}
+    try { if (gen.fallbackCtrl) gen.fallbackCtrl.abort(); } catch (e) {}
+    if (gen === mainGeneration && stream) {
+      try { stream.close(); } catch (e) {}
+      stream = null;
+    }
+  }
+
+  function finish(gen) {
+    if (!gen || gen !== mainGeneration) return;
+    gen.active = false;
+    clearMainTimers(gen);
+    if (gen === mainGeneration && stream) {
+      try { stream.close(); } catch (e) {}
+      stream = null;
+    }
+    // 主分析结果只归它启动时所属会话的那条 AI，不按当前会话最后一条猜。
+    const s = liveMainSession(gen);
+    const last = gen.message;
+    if (s && last && last.role === 'ai') last.content = last.content || '（没有内容）';
     setStreaming(false);
+    mainGeneration = null;
     try { inputEl.focus(); } catch (e) {}
     save(); renderMessages();
-    if (last && last.role === 'ai') syncMessage(s, last);
+    if (s && last && last.role === 'ai') syncMessage(s, last);
   }
 
   function stop() {
     if (!streaming) return;
-    if (stream) { stream.close(); stream = null; }
-    const s = active();
-    const last = s && s.messages[s.messages.length - 1];
-    if (last && last.role === 'ai') last.content = (last.content || '') + '\n\n（已停止）';
-    setStreaming(false); save(); renderMessages(); toast('已停止');
-    if (last && last.role === 'ai') syncMessage(s, last);
+    const gen = mainGeneration;
+    if (gen) {
+      invalidateMainGeneration(gen);
+    } else if (stream) {
+      try { stream.close(); } catch (e) {}
+      stream = null;
+    }
+    // 只标记主生成所属的会话/消息；无确认主回答时不写到任何别处。
+    const s = gen ? liveMainSession(gen) : null;
+    const last = gen && gen.message;
+    if (s && last && last.role === 'ai') {
+      last.content = (last.content || '') + '\n\n（已停止）';
+    }
+    setStreaming(false);
+    if (gen === mainGeneration) mainGeneration = null;
+    save(); renderMessages(); toast('已停止');
+    if (s && last && last.role === 'ai') syncMessage(s, last);
   }
 
   async function regenerate() {
@@ -2296,16 +2528,39 @@
     await loadJobs();
   }
   function closeJobs() {
+    // 关闭即让在途列表回包失效，晚到成功/失败不得改新打开的状态。
+    jobsListToken += 1;
+    jobsListReady = false;
+    jobsListIds = new Set();
     saveCurrentDraft();
     hideJobInstruction();
     $('#jobsMask').classList.remove('show');
   }
   async function loadJobs() {
+    const listToken = ++jobsListToken;
     try {
+      // 列表在途期间一律锁定；即使详情先成功，也不能提前开放发送。
+      jobsListReady = false;
+      jobsListIds = new Set();
+      lockJobInstructionDom();
       const r = await fetch('/api/jobs');
+      if (listToken !== jobsListToken) return;
+      // 非 2xx 不是空作业列表；必须在渲染前按失败关闭。
+      if (!r.ok) throw new Error('HTTP ' + r.status);
       const d = await r.json();
+      if (listToken !== jobsListToken) return;
       const list = d.items || [];
       const w = d.worker || {};
+      jobsListIds = new Set(list.map(x => String(x.id)));
+      jobsListReady = true;
+      if (!list.length) {
+        jobsListReady = false;
+        hideJobInstruction();
+        $('#jobsEvents').textContent = '点一条作业看事件。';
+      } else if (selectedJobId && !jobsListIds.has(String(selectedJobId))) {
+        hideJobInstruction();
+        $('#jobsEvents').textContent = '点一条作业看事件。';
+      }
       if (document.getElementById('jobsWorker')) document.getElementById('jobsWorker').textContent = 'worker：' + (w.thread_alive ? '常驻中' : (w.enabled ? '未启动' : '关闭')) + ' · 扫描 ' + (w.scans || 0) + ' · 领活 ' + (w.claims || 0) + ' · 失败 ' + (w.failures || 0);
       $('#jobsList').innerHTML = list.length ? list.map(x =>
         '<div style="margin-bottom:8px"><b>' + escapeHtml(x.title || '') + '</b> ' +
@@ -2331,13 +2586,27 @@
         if (answer !== null) jobAction(b.dataset.jobResume, 'resume', { answer });
       });
       $('#jobsList').querySelectorAll('[data-job-finish]').forEach(b => b.onclick = () => jobAction(b.dataset.jobFinish, 'finish', { result: '手动完成' }));
-    } catch (e) { $('#jobsList').textContent = '读取失败：' + e.message; }
+      if (jobsListReady && selectedJobId && selectedJob && loadedJobId === selectedJobId) {
+        renderJobInstruction();
+      }
+    } catch (e) {
+      // 旧一代列表失败晚到：静默丢弃，不能关闭当前详情/提示或改发送资格。
+      if (listToken !== jobsListToken) return;
+      jobsListReady = false;
+      jobsListIds = new Set();
+      hideJobInstruction();
+      $('#jobsEvents').textContent = '读取失败：' + e.message;
+      $('#jobsList').textContent = '读取失败：' + e.message;
+    }
   }
   const jobInstructionStores = new Map();
   let selectedJobId = null;
   let selectedJob = null;
   let loadedJobId = null;
   let jobViewToken = 0;
+  let jobsListToken = 0;
+  let jobsListReady = false;
+  let jobsListIds = new Set();
 
   function normalizeInstruction(value) {
     return String(value == null ? '' : value).trim();
@@ -2364,8 +2633,18 @@
   }
 
   function jobFormReady() {
-    return !!(selectedJobId && selectedJob && loadedJobId === selectedJobId &&
+    return !!(jobsListReady && jobsListIds.has(String(selectedJobId)) &&
+      selectedJobId && selectedJob && loadedJobId === selectedJobId &&
       selectedJob.id === selectedJobId);
+  }
+
+  function lockJobInstructionDom() {
+    const box = $('#jobInstruction');
+    if (box) box.hidden = true;
+    const ta = $('#jiText');
+    if (ta) ta.disabled = true;
+    const btn = $('#jiSend');
+    if (btn) btn.disabled = true;
   }
 
   function revokeJobInstructionForm() {
@@ -2393,7 +2672,7 @@
     const box = $('#jobInstruction');
     if (!box) return;
     if (!jobFormReady() || selectedJob.action_type !== 'agent_step') {
-      box.hidden = true;
+      lockJobInstructionDom();
       return;
     }
     const store = instructionStore(selectedJobId);
@@ -2608,6 +2887,212 @@
       $('#jobsEvents').textContent = JSON.stringify(d.job || d, null, 2).slice(0, 1200);
     } catch (e) { $('#jobsEvents').textContent = '失败：' + e.message; }
   }
+  let taskRailSelected = null;
+  let taskRailDetailId = null;
+  let taskRailListIds = new Set();
+  let taskRailToken = 0;
+  let taskRailLoaded = false;
+
+  function setLeftCollapsed(collapsed) {
+    document.querySelector('.app').classList.toggle('left-collapsed', !!collapsed);
+    const b = $('#leftToggle');
+    if (b) b.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  }
+
+  function invalidateTaskRailForCollapse() {
+    saveCurrentDraft();
+    taskRailToken += 1;
+    taskRailDetailId = null;
+    jobsListReady = false;
+    jobsListIds = new Set();
+    hideJobInstruction();
+    lockJobInstructionDom();
+  }
+
+  function setTaskRailCollapsed(collapsed) {
+    const app = document.querySelector('.app');
+    const was = app.classList.contains('task-collapsed');
+    app.classList.toggle('task-collapsed', !!collapsed);
+    const b = $('#taskRailToggle');
+    if (b) b.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    if (collapsed && !was) invalidateTaskRailForCollapse();
+    if (!collapsed && was) loadTaskRail();
+  }
+
+  function taskRailNote(text) {
+    const list = $('#taskRailList');
+    if (list) list.innerHTML = '<div class="muted" style="font-size:11px;padding:8px">' +
+      escapeHtml(text) + '</div>';
+  }
+
+  function lockTaskRailDetail() {
+    taskRailDetailId = null;
+    hideJobInstruction();
+  }
+
+  function clearTaskRailDetail(text) {
+    taskRailSelected = null;
+    taskRailDetailId = null;
+    hideJobInstruction();
+    $('#taskRailDetail').innerHTML = '<div class="muted" style="font-size:11px">' +
+      escapeHtml(text || '未选择任务。') + '</div>';
+    $('#taskRailList').querySelectorAll('.task-item').forEach(el => el.classList.remove('active'));
+  }
+
+  function taskRailCanOpen(id) {
+    return !!id && String(taskRailSelected) === String(id) &&
+      String(taskRailDetailId) === String(id) && taskRailListIds.has(String(id));
+  }
+
+  async function loadTaskRail() {
+    taskRailToken += 1;
+    const token = taskRailToken;
+    // 刷新开始先锁详情操作；旧回包不得解锁。
+    lockTaskRailDetail();
+    taskRailNote('读取中…');
+    $('#taskRailDetail').innerHTML =
+      '<div class="muted" style="font-size:11px">刷新任务中；旧详情操作已锁定。</div>';
+    try {
+      const r = await fetch('/api/jobs');
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const d = await r.json();
+      if (token !== taskRailToken) return;
+      const items = d.items || [];
+      taskRailListIds = new Set(items.map(x => String(x.id)));
+      taskRailLoaded = true;
+      if (!items.length) {
+        taskRailListIds = new Set();
+        taskRailNote('暂无任务（数据源 /api/jobs 为空）。');
+        clearTaskRailDetail('暂无任务；旧详情已清空。');
+        return;
+      }
+      $('#taskRailList').innerHTML = items.map(x =>
+        '<div class="task-item' + (String(x.id) === String(taskRailSelected) ? ' active' : '') +
+        '" data-task-rail="' + escapeHtml(x.id) + '">' +
+        '<b>' + escapeHtml(x.title || '未命名任务') + '</b>' +
+        '<small>' + escapeHtml(x.status || '') + ' · ' +
+        escapeHtml(x.action_type || 'noop') + ' · ' + escapeHtml(x.id) + '</small></div>'
+      ).join('');
+      $('#taskRailList').querySelectorAll('[data-task-rail]').forEach(el => {
+        el.onclick = () => selectTaskRail(el.dataset.taskRail);
+      });
+      if (taskRailSelected && taskRailListIds.has(String(taskRailSelected))) {
+        await selectTaskRail(taskRailSelected, true);
+      } else {
+        clearTaskRailDetail('选择一条当前列表中的真实任务查看详情。');
+      }
+    } catch (e) {
+      if (token !== taskRailToken) return;
+      taskRailListIds = new Set();
+      taskRailNote('任务不可用：' + e.message);
+      clearTaskRailDetail('任务数据不可用；没有伪造数据。');
+    }
+  }
+
+  async function selectTaskRail(id, keep) {
+    id = String(id);
+    if (!taskRailListIds.has(id)) {
+      clearTaskRailDetail('该任务不在当前列表；详情已清空。');
+      return;
+    }
+    if (!keep) taskRailSelected = id;
+    if (String(taskRailSelected) !== id) return;
+    const token = ++taskRailToken;
+    lockTaskRailDetail();
+    $('#taskRailList').querySelectorAll('[data-task-rail]').forEach(el => {
+      el.classList.toggle('active', el.dataset.taskRail === id);
+    });
+    $('#taskRailDetail').innerHTML = '<div class="muted" style="font-size:11px">读取任务详情…</div>';
+    try {
+      const [jr, er] = await Promise.all([
+        fetch('/api/jobs/' + encodeURIComponent(id)),
+        fetch('/api/jobs/' + encodeURIComponent(id) + '/events')
+      ]);
+      if (token !== taskRailToken) return;
+      if (!jr.ok || !er.ok) throw new Error('HTTP ' + jr.status + '/' + er.status);
+      const job = await jr.json();
+      if (token !== taskRailToken) return;
+      if (!taskRailListIds.has(id) || String(taskRailSelected) !== id) {
+        clearTaskRailDetail('该任务已被最新列表替换；详情已清空。');
+        return;
+      }
+      // 详情响应必须绑定当前请求的非空作业 ID；缺失或错配不得渲染/解锁。
+      const responseId = String((job && job.id) || '').trim();
+      if (!responseId || responseId !== id) {
+        taskRailDetailId = null;
+        hideJobInstruction();
+        $('#taskRailDetail').innerHTML =
+          '<div class="muted" style="font-size:11px">任务详情返回的作业 ID 缺失或与请求不一致；' +
+          '详情已清空，禁止打开。</div>';
+        return;
+      }
+      const d = await er.json();
+      if (token !== taskRailToken) return;
+      if (!taskRailListIds.has(id) || String(taskRailSelected) !== id) {
+        clearTaskRailDetail('该任务已被最新列表替换；详情已清空。');
+        return;
+      }
+      const events = d.events || [];
+      const received = events.filter(e => e.type === 'instruction_received');
+      const consumed = new Set();
+      events.filter(e => e.type === 'instruction_consumed').forEach(e => {
+        ((e.payload || {}).event_seqs || []).forEach(seq => consumed.add(Number(seq)));
+      });
+      const read = received.filter(e => consumed.has(Number(e.seq)));
+      const receiptText = received.length
+        ? received.length + ' 条真实收件事件'
+        : '不可用（未发现收件事件）';
+      const readText = received.length
+        ? (read.length + ' 条有读取证据' + (read.length ? '' : '（未发现读取证据）'))
+        : '不可用';
+      const canInstruct = String(job.action_type || '') === 'agent_step';
+      const rows = [
+        ['作业状态（后端）', job.status || '不可用'],
+        ['作业结果（后端）', job.result || '不可用'],
+        ['动作', job.action_type || '不可用'],
+        ['作业 ID', job.id],
+        ['已接收', receiptText],
+        ['已被任务读取', readText]
+      ].map(([k, v]) => '<div class="task-kv"><span>' + escapeHtml(k) +
+        '</span><b>' + escapeHtml(String(v)) + '</b></div>').join('');
+      const receipts = received.length ? '<div class="muted" style="font-size:10px;margin-top:7px">收件键：' +
+        received.map(e => {
+          const p = e.payload || {};
+          const rid = String(p.request_id || '无键');
+          return 'seq ' + e.seq + ' / ' + (rid.length > 18 ? rid.slice(0, 12) + '…' : rid);
+        }).join('，') + '</div>' : '';
+      $('#taskRailDetail').innerHTML =
+        '<h3>' + escapeHtml(job.title || '未命名任务') + '</h3>' + rows + receipts +
+        '<div class="muted" style="font-size:10px;margin-top:8px">事件（真实 /api/jobs/' +
+        escapeHtml(id) + '/events）</div>' +
+        '<div class="task-events">' + escapeHtml(events.slice(-40).map(e =>
+          e.at + '  ' + e.type + '  ' + JSON.stringify(e.payload || {})).join('\n') || '没有事件') +
+        '</div>';
+      taskRailDetailId = id;
+      // 同栏复用既有补充指令表单：列表当前代 + 详情成功/ID 匹配后才解锁。
+      jobsListReady = true;
+      jobsListIds = new Set(taskRailListIds);
+      jobViewToken += 1;
+      selectedJobId = id;
+      selectedJob = job;
+      loadedJobId = id;
+      renderJobInstruction();
+    } catch (e) {
+      if (token !== taskRailToken) return;
+      taskRailDetailId = null;
+      hideJobInstruction();
+      $('#taskRailDetail').innerHTML =
+        '<div class="muted" style="font-size:11px">任务详情不可用：' +
+        escapeHtml(e.message) + '；没有伪造数据。</div>';
+    }
+  }
+
+  function openTaskRailDetail() {
+    if (!taskRailCanOpen(taskRailSelected)) return;
+    openJobs();
+    viewJob(taskRailSelected);
+  }
+
   async function openJarvis() {
     $('#jarMask').classList.add('show');
     try {
@@ -3016,9 +3501,8 @@
     } catch (e) { $('#codeOut').textContent = '保存失败：' + e.message; }
   }
 
-  function exportSession() {
-    const s = active();
-    if (!s || !s.messages.length) return toast('当前会话没有内容');
+  function buildExportPayload(s) {
+    if (!s || !s.messages || !s.messages.length) return null;
     const lines = ['# ' + (s.title || '知衡对话'), ''];
     for (const m of s.messages) {
       lines.push('## ' + (m.role === 'user' ? '你' : '月白'));
@@ -3031,10 +3515,21 @@
       lines.push('');
     }
     const name = String(s.title || '知衡对话').replace(/[\\/:*?"<>|]/g, '_').slice(0, 40) || '知衡对话';
-    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+    return { name: name + '.md', text: lines.join('\n') };
+  }
+
+  function exportSession(targetId) {
+    // 用点击项传入的会话 ID；不依赖当前 active，也不走延时回调。
+    const s = targetId
+      ? state.sessions.find(x => String(x.id) === String(targetId))
+      : active();
+    if (!s || !s.messages || !s.messages.length) return toast('该会话没有可导出内容');
+    const payload = buildExportPayload(s);
+    if (!payload) return toast('该会话没有可导出内容');
+    const blob = new Blob([payload.text], { type: 'text/markdown;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = name + '.md';
+    a.download = payload.name;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     toast('已导出 Markdown');
@@ -3044,7 +3539,46 @@
   loadBrief();
   $('#newChat').onclick = newSession;
   $('#regen').onclick = regenerate;
-  $('#exportBtn').onclick = exportSession;
+  $('#exportBtn').onclick = () => exportSession();
+  $('#leftToggle').onclick = () => {
+    setLeftCollapsed(!document.querySelector('.app').classList.contains('left-collapsed'));
+  };
+  $('#taskRailToggle').onclick = () => {
+    const collapsed = document.querySelector('.app').classList.contains('task-collapsed');
+    setTaskRailCollapsed(!collapsed);
+  };
+  $('#taskRailClose').onclick = () => setTaskRailCollapsed(true);
+  $('#taskRailRefresh').onclick = loadTaskRail;
+  $('#settingsGear').onclick = openSettings;
+  $('#modelBtn').onclick = (e) => {
+    e.stopPropagation();
+    $('#modelMenu').classList.toggle('show');
+  };
+  $('#voiceMenuBtn').onclick = (e) => {
+    e.stopPropagation();
+    const m = $('#voiceMenu');
+    m.hidden = !m.hidden;
+  };
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#modelMenu') && !e.target.closest('#modelBtn')) {
+      $('#modelMenu').classList.remove('show');
+    }
+  });
+  let workbenchWasNarrow = window.innerWidth <= 980;
+  if (workbenchWasNarrow) {
+    setLeftCollapsed(true);
+    setTaskRailCollapsed(true);
+  }
+  window.addEventListener('resize', () => {
+    const narrow = window.innerWidth <= 980;
+    if (narrow && !workbenchWasNarrow) {
+      // 窄窗第一次触发时先保住对话输入区，两侧均收为抽屉。
+      setLeftCollapsed(true);
+      setTaskRailCollapsed(true);
+    }
+    workbenchWasNarrow = narrow;
+  });
+  loadTaskRail();
   $('#settingsBtn').onclick = openSettings;
   const moreMenu = $('#moreMenu');
   const closeMore = () => moreMenu.classList.remove('show');
@@ -3216,12 +3750,13 @@
     webOn = !webOn;
     const b = $('#searchBtn');
     b.classList.toggle('search-on', webOn);
-    b.textContent = webOn ? '本次联网：开' : '本次联网';
+    b.textContent = webOn ? '本次联网：开' : '本次联网：关';
   };
   $('#fileInput').onchange = (e) => { addFiles(e.target.files); e.target.value = ''; };
   sendBtn.onclick = () => send();
+  followupBtn.onclick = () => { send(); updateFollowupButton(); };
   stopBtn.onclick = stop;
-  inputEl.addEventListener('input', autoGrow);
+  inputEl.addEventListener('input', () => { autoGrow(); updateFollowupButton(); });
   inputEl.addEventListener('keydown', (e) => {
     const composing = e.isComposing || e.keyCode === 229 || e.key === 'Process';
     if (e.key === 'Enter' && !e.shiftKey && !composing) { e.preventDefault(); send(); }
@@ -3266,6 +3801,11 @@
       }
       if (cu.name) modelSelect.value = 'custom:' + cu.name;
       else modelSelect.value = d.mode || 'balanced';
+      const syncModelMeta = () => {
+        const label = modelSelect.options[modelSelect.selectedIndex]?.textContent;
+        if (label) modelMeta.textContent = label;
+      };
+      syncModelMeta();
       modePill.textContent = '月白 · ' + (modelSelect.options[modelSelect.selectedIndex]?.textContent || '标准');
       modelSelect.onchange = async () => {
         try {
@@ -3277,10 +3817,12 @@
           const dd = await rr.json();
           if (!rr.ok) throw new Error(dd.error || '失败');
           modePill.textContent = '月白 · ' + modelSelect.options[modelSelect.selectedIndex].textContent;
+          modelMeta.textContent = modelSelect.options[modelSelect.selectedIndex].textContent;
+          $('#modelMenu').classList.remove('show');
           toast('已切换');
         } catch (e) { toast('切换失败：' + e.message); }
       };
-    } catch (e) { toast('场景读取失败'); }
+    } catch (e) { modelMeta.textContent = '模型未验证'; toast('场景读取失败'); }
   }
 
   loadScenarios();
@@ -3295,8 +3837,8 @@
   }).catch(() => {});
 
   fetch('/api/health').then(r => r.json()).then(d => {
-    modelMeta.textContent = '在线 · ' + (d.model || 'mock');
-  }).catch(() => { modelMeta.textContent = '后端未连接'; });
+    modelMeta.title = '后端模型：' + (d.model || 'mock') + '；以当前选择器为准';
+  }).catch(() => { modelMeta.title = '后端未连接；模型状态未验证'; });
 
   renderAll();
   pullServer();
@@ -3305,3 +3847,4 @@
 </script>
 </body>
 </html>
+
