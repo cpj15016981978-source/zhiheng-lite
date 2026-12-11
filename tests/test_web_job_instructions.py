@@ -274,6 +274,9 @@ function pushJob(id, title) {
 }
 function pushEvents(events) { queue.push(async () => resp(200, {events})); }
 ''' + block + r'''
+// Controlled harness represents a successful /api/jobs list containing these test jobs.
+jobsListReady = true;
+jobsListIds = new Set(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'K', 'M']);
 (async () => {
   const out = {};
   // A 的未知结果 + 在途时切 B + 回 A：草稿/回执/键都按作业保存。
@@ -475,6 +478,27 @@ function pushEvents(events) { queue.push(async () => resp(200, {events})); }
   await checkJobInstructionEvents();
   out.noPendingRecheck = {before: beforeRecheck, after: el('jiReceipt').textContent,
     pendingKey: mStore.requestId};
+
+  // J：列表在途 gate。详情先成功也不能显示/启用/发送；列表就绪后才恢复。
+  jobsListReady = false;
+  jobsListIds = new Set();
+  pushJob('N', 'N 作业');
+  await viewJob('N');
+  const postsBeforeListGate = fetchCalls.filter(c => c.url.includes('/instructions')).length;
+  await sendJobInstruction();
+  out.listGate = {
+    hidden: el('jobInstruction').hidden,
+    textDisabled: el('jiText').disabled,
+    sendDisabled: el('jiSend').disabled,
+    posts: fetchCalls.filter(c => c.url.includes('/instructions')).length - postsBeforeListGate
+  };
+  jobsListReady = true;
+  jobsListIds = new Set(['N']);
+  renderJobInstruction();
+  out.listGate.recovered = {
+    hidden: el('jobInstruction').hidden,
+    sendDisabled: el('jiSend').disabled
+  };
   console.log('@@DUI@@' + JSON.stringify(out));
 })().catch(e => { console.error(e && e.stack || e); process.exit(1); });
 '''
@@ -492,6 +516,16 @@ function pushEvents(events) { queue.push(async () => resp(200, {events})); }
         line = [x for x in proc.stdout.splitlines() if x.startswith("@@DUI@@")]
         self.assertEqual(len(line), 1, proc.stdout + proc.stderr)
         return json.loads(line[0][len("@@DUI@@"):])
+
+    def test_list_must_be_ready_before_form_can_enable_or_send(self):
+        out = self._run("")
+        gate = out["listGate"]
+        self.assertTrue(gate["hidden"])
+        self.assertTrue(gate["textDisabled"])
+        self.assertTrue(gate["sendDisabled"])
+        self.assertEqual(gate["posts"], 0)
+        self.assertFalse(gate["recovered"]["hidden"])
+        self.assertFalse(gate["recovered"]["sendDisabled"])
 
     def test_switch_unknown_same_key_and_no_execution_claim(self):
         out = self._run("")
