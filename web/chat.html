@@ -2380,9 +2380,15 @@
   async function loadJobs() {
     try {
       const r = await fetch('/api/jobs');
+      // 非 2xx 不是空作业列表；必须在渲染前按失败关闭。
+      if (!r.ok) throw new Error('HTTP ' + r.status);
       const d = await r.json();
       const list = d.items || [];
       const w = d.worker || {};
+      if (!list.length || (selectedJobId && !list.some(x => String(x.id) === String(selectedJobId)))) {
+        hideJobInstruction();
+        $('#jobsEvents').textContent = '点一条作业看事件。';
+      }
       if (document.getElementById('jobsWorker')) document.getElementById('jobsWorker').textContent = 'worker：' + (w.thread_alive ? '常驻中' : (w.enabled ? '未启动' : '关闭')) + ' · 扫描 ' + (w.scans || 0) + ' · 领活 ' + (w.claims || 0) + ' · 失败 ' + (w.failures || 0);
       $('#jobsList').innerHTML = list.length ? list.map(x =>
         '<div style="margin-bottom:8px"><b>' + escapeHtml(x.title || '') + '</b> ' +
@@ -2408,7 +2414,11 @@
         if (answer !== null) jobAction(b.dataset.jobResume, 'resume', { answer });
       });
       $('#jobsList').querySelectorAll('[data-job-finish]').forEach(b => b.onclick = () => jobAction(b.dataset.jobFinish, 'finish', { result: '手动完成' }));
-    } catch (e) { $('#jobsList').textContent = '读取失败：' + e.message; }
+    } catch (e) {
+      hideJobInstruction();
+      $('#jobsEvents').textContent = '读取失败：' + e.message;
+      $('#jobsList').textContent = '读取失败：' + e.message;
+    }
   }
   const jobInstructionStores = new Map();
   let selectedJobId = null;
