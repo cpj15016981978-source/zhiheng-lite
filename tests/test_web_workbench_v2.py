@@ -45,11 +45,17 @@ class WorkbenchV2ContractTest(unittest.TestCase):
 
     def test_stop_targets_main_generation_not_active_last(self):
         self.assertIn("let mainGeneration = null;", self.text)
-        self.assertIn("mainGeneration = { sessionId: s.id, message: ai };", self.text)
-        self.assertIn("const gen = mainGeneration;", self.text)
+        self.assertIn("const gen = {sessionId: s.id, message: ai, active: true,", self.text)
+        self.assertIn("ctrl: null, fallbackCtrl: null, timers: new Set()};", self.text)
+        self.assertIn("const genLive = () => gen === mainGeneration && gen.active;", self.text)
+        self.assertIn("function invalidateMainGeneration(gen)", self.text)
+        self.assertIn("gen.active = false;", self.text)
+        self.assertIn("gen.fallbackCtrl.abort()", self.text)
+        self.assertIn("if (!genLive()) return;", self.text)
+        self.assertIn("if (!gen || gen !== mainGeneration) return;", self.text)
         self.assertIn("state.sessions.find(x => String(x.id) === String(gen.sessionId))",
                       self.text)
-        self.assertIn("gen && gen.message", self.text)
+        self.assertIn("gen.message", self.text)
         # Stop must not append to active()'s last message.
         stop = self.text[self.text.index("  function stop() {"):
                          self.text.index("  async function regenerate()", self.text.index("  function stop() {"))]

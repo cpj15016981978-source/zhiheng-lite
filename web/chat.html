@@ -1771,7 +1771,10 @@
     const s = active();
     const ai = { role: 'ai', content: '', reasoning: '' };
     s.messages.push(ai);
-    mainGeneration = { sessionId: s.id, message: ai };
+    const gen = {sessionId: s.id, message: ai, active: true,
+      ctrl: null, fallbackCtrl: null, timers: new Set()};
+    mainGeneration = gen;
+    const genLive = () => gen === mainGeneration && gen.active;
     renderMessages();
     setStreaming(true);
     if (streamSpeak) { try { speechSynthesis.cancel(); } catch (e) {} streamBuf = ''; }
@@ -1795,8 +1798,11 @@
     }
 
     async function nonStream(finalText) {
+      if (!genLive()) return;
       const ctl = new AbortController();
+      gen.fallbackCtrl = ctl;
       const timer = setTimeout(() => ctl.abort(), 90000);
+      gen.timers.add(timer);
       try {
         const r = await fetch('/api/chat', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1804,13 +1810,16 @@
           signal: ctl.signal
         });
         const d = await r.json();
+        if (!genLive()) return;
         ai.content = d.response || d.error || '（没有返回）';
         ai.trace = d.trace || null;
       } catch (e) {
+        if (!genLive()) return;
         if (!ai.content) ai.content = '连接超时或失败：' + e.message;
       } finally {
         clearTimeout(timer);
-        finish();
+        gen.timers.delete(timer);
+        if (genLive()) finish(gen);
       }
     }
 
@@ -1820,25 +1829,32 @@
       return;
     }
 
-    let ctrl = new AbortController();
+    const ctrl = new AbortController();
+    gen.ctrl = ctrl;
     stream = { close() { try { ctrl.abort(); } catch (e) {} } };
     let doneSeen = false;
     const hardTimer = setTimeout(() => {
-      if (doneSeen) return;
+      if (!genLive() || doneSeen) return;
       if (stream) { stream.close(); stream = null; }
       if (!ai.content) ai.content = '连接超时，已恢复输入，可以再试一次。';
-      finish();
+      finish(gen);
     }, 120000);
+    gen.timers.add(hardTimer);
     let gotDelta = false;
     let fallbackStarted = false;
     const fallbackTimer = setTimeout(() => {
-      if (doneSeen || gotDelta || fallbackStarted) return;
+      if (!genLive() || doneSeen || gotDelta || fallbackStarted) return;
       fallbackStarted = true;
       if (stream) { stream.close(); stream = null; }
       nonStream(text);
     }, 12000);
-    const clearFallback = () => clearTimeout(fallbackTimer);
+    gen.timers.add(fallbackTimer);
+    const clearFallback = () => {
+      clearTimeout(fallbackTimer);
+      gen.timers.delete(fallbackTimer);
+    };
     const dispatch = (name, raw) => {
+      if (!genLive()) return;
       try {
         const d = JSON.parse(raw || '{}');
         if (name === 'status') { if (d.text) toast(d.text, 8000); return; }
@@ -1852,11 +1868,13 @@
         }
         if (name === 'done') {
           clearFallback();
-          const tu = d.trace && d.trace.tool_use;
-          const cur = active();
-          const last = cur && cur.messages[cur.messages.length - 1];
-          if (last && last.role === 'ai') { last.tool = tu && tu.used ? (tu.tool || 'tool') : last.tool; last.trace = d.trace || last.trace; }
-          streamFlush(); doneSeen = true; clearTimeout(hardTimer); finish();
+          const session = liveMainSession(gen);
+          if (session && gen.message && gen.message.role === 'ai') {
+            const tu = d.trace && d.trace.tool_use;
+            gen.message.tool = tu && tu.used ? (tu.tool || 'tool') : gen.message.tool;
+            gen.message.trace = d.trace || gen.message.trace;
+          }
+          streamFlush(); doneSeen = true; clearTimeout(hardTimer); finish(gen);
           return;
         }
         if (name === 'error' && d.error) ai.reasoning += '\n[流式错误] ' + d.error;
@@ -1868,12 +1886,14 @@
           method: 'POST', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({text, model: model || ''}), signal: ctrl.signal
         });
+        if (!genLive()) return;
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
         const reader = resp.body.getReader();
         const dec = new TextDecoder();
         let buf = '';
         while (true) {
           const {done, value} = await reader.read();
+          if (!genLive()) return;
           if (done) break;
           buf += dec.decode(value, {stream: true});
           let cut;
@@ -1887,26 +1907,58 @@
             dispatch(name, data);
           }
         }
+        if (!genLive()) return;
         if (!doneSeen) {
           clearTimeout(hardTimer);
-          if (gotDelta || ai.content) finish();
+          if (gotDelta || ai.content) finish(gen);
           else nonStream(text);
         }
       } catch (e) {
-        if (ctrl.signal.aborted) return;
+        if (ctrl.signal.aborted || !genLive()) return;
         clearTimeout(hardTimer);
-        if (gotDelta || ai.content) { clearFallback(); finish(); return; }
+        if (gotDelta || ai.content) { clearFallback(); finish(gen); return; }
         fallbackStarted = true; clearFallback(); nonStream(text);
       }
     })();
   }
 
-  function finish() {
-    if (stream) { stream.close(); stream = null; }
-    // 主分析的结果只归它启动时所属会话的那条 AI，不按当前会话最后一条猜。
-    const gen = mainGeneration;
-    const s = gen ? state.sessions.find(x => String(x.id) === String(gen.sessionId)) : null;
-    const last = gen && gen.message;
+  function clearMainTimers(gen) {
+    if (!gen || !gen.timers) return;
+    for (const t of gen.timers) clearTimeout(t);
+    gen.timers.clear();
+  }
+
+  function liveMainSession(gen) {
+    if (!gen || !gen.message) return null;
+    const s = state.sessions.find(x => String(x.id) === String(gen.sessionId));
+    if (!s || !Array.isArray(s.messages) || !s.messages.includes(gen.message)) return null;
+    return s;
+  }
+
+  function invalidateMainGeneration(gen) {
+    if (!gen) return;
+    // 先令旧 generation 失效，后续任何回调/计时器/晚到回包都不得再生效。
+    gen.active = false;
+    clearMainTimers(gen);
+    try { if (gen.ctrl) gen.ctrl.abort(); } catch (e) {}
+    try { if (gen.fallbackCtrl) gen.fallbackCtrl.abort(); } catch (e) {}
+    if (gen === mainGeneration && stream) {
+      try { stream.close(); } catch (e) {}
+      stream = null;
+    }
+  }
+
+  function finish(gen) {
+    if (!gen || gen !== mainGeneration) return;
+    gen.active = false;
+    clearMainTimers(gen);
+    if (gen === mainGeneration && stream) {
+      try { stream.close(); } catch (e) {}
+      stream = null;
+    }
+    // 主分析结果只归它启动时所属会话的那条 AI，不按当前会话最后一条猜。
+    const s = liveMainSession(gen);
+    const last = gen.message;
     if (s && last && last.role === 'ai') last.content = last.content || '（没有内容）';
     setStreaming(false);
     mainGeneration = null;
@@ -1917,16 +1969,21 @@
 
   function stop() {
     if (!streaming) return;
-    if (stream) { stream.close(); stream = null; }
-    // 只标记主生成所属的会话/消息；无确认主回答时不写到任何别处。
     const gen = mainGeneration;
-    const s = gen ? state.sessions.find(x => String(x.id) === String(gen.sessionId)) : null;
+    if (gen) {
+      invalidateMainGeneration(gen);
+    } else if (stream) {
+      try { stream.close(); } catch (e) {}
+      stream = null;
+    }
+    // 只标记主生成所属的会话/消息；无确认主回答时不写到任何别处。
+    const s = gen ? liveMainSession(gen) : null;
     const last = gen && gen.message;
     if (s && last && last.role === 'ai') {
       last.content = (last.content || '') + '\n\n（已停止）';
     }
     setStreaming(false);
-    mainGeneration = null;
+    if (gen === mainGeneration) mainGeneration = null;
     save(); renderMessages(); toast('已停止');
     if (s && last && last.role === 'ai') syncMessage(s, last);
   }
