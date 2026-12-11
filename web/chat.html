@@ -2546,8 +2546,11 @@
     if (!jobId || !jobFormReady()) return;
     const store = instructionStore(jobId);
     if (!store.requestId || !store.text) {
-      setStoreReceipt(store, '没有可核对的本次逻辑提交；请先发送或重新选择作业。', 'warn');
-      if (selectedJobId === jobId) renderJobInstruction();
+      // 没有未决提交时，不得用提示覆盖已确认回执。
+      if (!store.receipt) {
+        setStoreReceipt(store, '没有可核对的本次逻辑提交；请先发送或重新选择作业。', 'warn');
+        if (selectedJobId === jobId) renderJobInstruction();
+      }
       return;
     }
     // 查询前固定作业、键、规范化内容；回包只认这一份提交。
@@ -2570,16 +2573,18 @@
         ? ($('#jiText') || {}).value : store.draft);
       if (!match) {
         setStoreReceipt(store, '事件核对：未找到匹配本作业、本次请求键与内容的收件记录；不自动重发。', 'warn');
-      } else if (draftNow !== submitted.text) {
-        // 冲突后/用户改稿后撞见旧内容收件：只报告旧提交，不能认新草稿。
-        setStoreReceipt(store, '事件核对：匹配到该请求键的旧内容收件；当前草稿不同，未视为当前内容已收。', 'warn');
       } else {
-        setStoreReceipt(store, '已接收（事件核对匹配本作业、请求键与内容；由检查点交付）。', 'ok',
-          { requestId: submitted.requestId, text: submitted.text });
-        // 事件核对确认后同样结束未决提交，下一次同文提交用新键。
+        // 事件匹配的是旧提交 A，即使当前草稿已是 B，也要确认 A 并结束 A 的未决键；
+        // 但绝不能把 B 标成已收或清掉 B。
+        const changedDraft = draftNow !== submitted.text;
+        setStoreReceipt(store,
+          changedDraft
+            ? '已接收（匹配旧提交；由检查点交付）。当前草稿不同，当前草稿未被标为已收。'
+            : '已接收（事件核对匹配本作业、请求键与内容；由检查点交付）。',
+          'ok', { requestId: submitted.requestId, text: submitted.text });
         store.requestId = null;
         store.text = null;
-        if (store.draft === submitted.text) {
+        if (!changedDraft && store.draft === submitted.text) {
           store.draft = '';
           if (selectedJobId === jobId && normalizeInstruction(($('#jiText') || {}).value) === submitted.text) {
             $('#jiText').value = '';

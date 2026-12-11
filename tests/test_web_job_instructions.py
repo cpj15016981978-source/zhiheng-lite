@@ -423,10 +423,13 @@ function pushEvents(events) { queue.push(async () => resp(200, {events})); }
   pushEvents([{type: 'instruction_received', payload: {
     request_id: cKey, instruction: '旧内容', delivery: 'pending_checkpoint'}}]);
   await checkJobInstructionEvents();
-  out.oldEvent = {draft: el('jiText').value, receipt: el('jiReceipt').textContent};
-  // 用户在事件查询在途时改草稿；旧查询晚到不得清掉新草稿。
-  el('jiText').value = '旧内容';
+  out.oldEvent = {draft: el('jiText').value, receipt: el('jiReceipt').textContent,
+    pendingKey: cStore.requestId};
+  // 旧查询晚到：用户已改草稿；仍确认旧提交，但不得清掉新草稿。
+  cStore.requestId = cKey;
+  cStore.text = '旧内容';
   cStore.draft = '旧内容';
+  el('jiText').value = '旧内容';
   let releaseEvents;
   const pendingEvents = new Promise(resolve => { releaseEvents = resolve; });
   queue.push(async () => pendingEvents);
@@ -437,7 +440,41 @@ function pushEvents(events) { queue.push(async () => resp(200, {events})); }
   releaseEvents(resp(200, {events: [{type: 'instruction_received', payload: {
     request_id: cKey, instruction: '旧内容', delivery: 'pending_checkpoint'}}]}));
   await checking;
-  out.lateQuery = {draft: el('jiText').value, receipt: el('jiReceipt').textContent};
+  out.lateQuery = {draft: el('jiText').value, receipt: el('jiReceipt').textContent,
+    pendingKey: cStore.requestId};
+
+  // 明确边界：A 结果未知 → 开始事件核对 → 手改成 B → 匹配 A 的回包。
+  pushJob('M', 'M 作业');
+  await viewJob('M');
+  el('jiText').value = 'A 原文';
+  queue.push(async () => resp(500, {accepted: 'unknown', error_code: 'ACCEPTANCE_UNKNOWN'}));
+  await sendJobInstruction();
+  const mStore = instructionStore('M');
+  const mKey = mStore.requestId;
+  const postsBeforeM = fetchCalls.filter(c => c.url.includes('/instructions')).length;
+  let releaseM;
+  const pendingM = new Promise(resolve => { releaseM = resolve; });
+  queue.push(async () => pendingM);
+  const checkingM = checkJobInstructionEvents();
+  await Promise.resolve();
+  el('jiText').value = 'B 改稿';
+  mStore.draft = 'B 改稿';
+  releaseM(resp(200, {events: [{type: 'instruction_received', payload: {
+    request_id: mKey, instruction: 'A 原文', delivery: 'pending_checkpoint'}}]}));
+  await checkingM;
+  out.draftChange = {draft: el('jiText').value, receipt: el('jiReceipt').textContent,
+    pendingKey: mStore.requestId, posts:
+      fetchCalls.filter(c => c.url.includes('/instructions')).length - postsBeforeM};
+  el('jiText').value = 'A 原文';
+  queue.push(async () => resp(202, {delivery: 'pending_checkpoint', idempotent_replay: false}));
+  await sendJobInstruction();
+  out.draftChange.newKey = fetchCalls.filter(c => c.url.includes('/instructions')).at(-1).opts.headers['Idempotency-Key'];
+  out.draftChange.oldKey = mKey;
+  // 没有未决项时再次核对，不得抹掉已确认回执。
+  const beforeRecheck = el('jiReceipt').textContent;
+  await checkJobInstructionEvents();
+  out.noPendingRecheck = {before: beforeRecheck, after: el('jiReceipt').textContent,
+    pendingKey: mStore.requestId};
   console.log('@@DUI@@' + JSON.stringify(out));
 })().catch(e => { console.error(e && e.stack || e); process.exit(1); });
 '''
@@ -500,16 +537,32 @@ function pushEvents(events) { queue.push(async () => resp(200, {events})); }
                             out["afterEventConfirm"]["secondKey"])
         self.assertIn("已接收", out["afterEventConfirm"]["receipt"])
 
-    def test_conflict_old_event_and_late_query_cannot_clear_new_draft(self):
+    def test_conflict_old_event_and_late_query_preserve_edited_draft(self):
         out = self._run("")
         self.assertIn("同键冲突", out["conflict"]["receipt"])
         self.assertEqual(out["conflict"]["draft"], "新内容")
-        self.assertIn("旧内容", out["oldEvent"]["receipt"])
-        self.assertNotIn("已接收", out["oldEvent"]["receipt"])
+        # 旧事件匹配旧提交：确认旧提交，但当前草稿仍是新内容且未被标为已收。
+        self.assertIn("已接收", out["oldEvent"]["receipt"])
+        self.assertIn("当前草稿", out["oldEvent"]["receipt"])
         self.assertEqual(out["oldEvent"]["draft"], "新内容")
+        self.assertIsNone(out["oldEvent"]["pendingKey"])
         self.assertEqual(out["lateQuery"]["draft"], "更新后的草稿")
-        self.assertIn("旧内容", out["lateQuery"]["receipt"])
-        self.assertNotIn("已接收", out["lateQuery"]["receipt"])
+        self.assertIn("已接收", out["lateQuery"]["receipt"])
+        self.assertIn("当前草稿", out["lateQuery"]["receipt"])
+        self.assertIsNone(out["lateQuery"]["pendingKey"])
+
+    def test_unknown_check_edit_draft_confirms_old_without_new_post(self):
+        out = self._run("")
+        change = out["draftChange"]
+        self.assertIn("已接收", change["receipt"])
+        self.assertIn("当前草稿", change["receipt"])
+        self.assertEqual(change["draft"], "B 改稿")
+        self.assertIsNone(change["pendingKey"])
+        self.assertEqual(change["posts"], 0)
+        self.assertNotEqual(change["oldKey"], change["newKey"])
+        recheck = out["noPendingRecheck"]
+        self.assertEqual(recheck["before"], recheck["after"])
+        self.assertIsNone(recheck["pendingKey"])
 
 
 if __name__ == "__main__":
