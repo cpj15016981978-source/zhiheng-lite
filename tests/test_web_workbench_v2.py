@@ -37,6 +37,25 @@ class WorkbenchV2ContractTest(unittest.TestCase):
         self.assertIn("if (!collapsed && was) loadTaskRail();", self.text)
         self.assertIn("saveCurrentDraft();", self.text)
 
+    def test_followup_block_keeps_visible_entry_and_draft(self):
+        self.assertIn("followupBtn.onclick = () => { send(); updateFollowupButton(); }",
+                      self.text)
+        self.assertIn("updateFollowupButton();\n          return;", self.text)
+        self.assertIn("autoGrow();\n    updateFollowupButton();", self.text)
+
+    def test_stop_targets_main_generation_not_active_last(self):
+        self.assertIn("let mainGeneration = null;", self.text)
+        self.assertIn("mainGeneration = { sessionId: s.id, message: ai };", self.text)
+        self.assertIn("const gen = mainGeneration;", self.text)
+        self.assertIn("state.sessions.find(x => String(x.id) === String(gen.sessionId))",
+                      self.text)
+        self.assertIn("gen && gen.message", self.text)
+        # Stop must not append to active()'s last message.
+        stop = self.text[self.text.index("  function stop() {"):
+                         self.text.index("  async function regenerate()", self.text.index("  function stop() {"))]
+        self.assertNotIn("const last = s && s.messages[s.messages.length - 1];", stop)
+        self.assertIn("last.content = (last.content || '') + '\\n\\n（已停止）';", stop)
+
     def test_both_approval_links(self):
         self.assertIn('<a href="/approvals">待审批</a>', self.text)
         self.assertIn('<a href="/files">文件审批</a>', self.text)

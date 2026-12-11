@@ -907,6 +907,7 @@
   let state = load();
   let stream = null;
   let streaming = false;
+  let mainGeneration = null;
   let sessionQuery = '';
   let showArchived = false;
   let quoted = null;
@@ -1024,6 +1025,7 @@
   function restoreComposerDraft(id) {
     inputEl.value = sessionDrafts.get(String(id)) || '';
     autoGrow();
+    updateFollowupButton();
     inputEl.focus();
   }
   function newSession() {
@@ -1694,6 +1696,7 @@
       if (stream) {
         if (attachments.length || localSearchOn || webOn) {
           toast('分析进行中暂不支持附件/搜索；请先发纯文本，或等分析完成');
+          updateFollowupButton();
           return;
         }
         await sendConcurrent(raw);
@@ -1768,6 +1771,7 @@
     const s = active();
     const ai = { role: 'ai', content: '', reasoning: '' };
     s.messages.push(ai);
+    mainGeneration = { sessionId: s.id, message: ai };
     renderMessages();
     setStreaming(true);
     if (streamSpeak) { try { speechSynthesis.cancel(); } catch (e) {} streamBuf = ''; }
@@ -1899,23 +1903,32 @@
 
   function finish() {
     if (stream) { stream.close(); stream = null; }
-    const s = active();
-    const last = s && s.messages[s.messages.length - 1];
-    if (last && last.role === 'ai') last.content = last.content || '（没有内容）';
+    // 主分析的结果只归它启动时所属会话的那条 AI，不按当前会话最后一条猜。
+    const gen = mainGeneration;
+    const s = gen ? state.sessions.find(x => String(x.id) === String(gen.sessionId)) : null;
+    const last = gen && gen.message;
+    if (s && last && last.role === 'ai') last.content = last.content || '（没有内容）';
     setStreaming(false);
+    mainGeneration = null;
     try { inputEl.focus(); } catch (e) {}
     save(); renderMessages();
-    if (last && last.role === 'ai') syncMessage(s, last);
+    if (s && last && last.role === 'ai') syncMessage(s, last);
   }
 
   function stop() {
     if (!streaming) return;
     if (stream) { stream.close(); stream = null; }
-    const s = active();
-    const last = s && s.messages[s.messages.length - 1];
-    if (last && last.role === 'ai') last.content = (last.content || '') + '\n\n（已停止）';
-    setStreaming(false); save(); renderMessages(); toast('已停止');
-    if (last && last.role === 'ai') syncMessage(s, last);
+    // 只标记主生成所属的会话/消息；无确认主回答时不写到任何别处。
+    const gen = mainGeneration;
+    const s = gen ? state.sessions.find(x => String(x.id) === String(gen.sessionId)) : null;
+    const last = gen && gen.message;
+    if (s && last && last.role === 'ai') {
+      last.content = (last.content || '') + '\n\n（已停止）';
+    }
+    setStreaming(false);
+    mainGeneration = null;
+    save(); renderMessages(); toast('已停止');
+    if (s && last && last.role === 'ai') syncMessage(s, last);
   }
 
   async function regenerate() {
@@ -3678,7 +3691,7 @@
   };
   $('#fileInput').onchange = (e) => { addFiles(e.target.files); e.target.value = ''; };
   sendBtn.onclick = () => send();
-  followupBtn.onclick = () => { followupBtn.hidden = true; send(); };
+  followupBtn.onclick = () => { send(); updateFollowupButton(); };
   stopBtn.onclick = stop;
   inputEl.addEventListener('input', () => { autoGrow(); updateFollowupButton(); });
   inputEl.addEventListener('keydown', (e) => {
