@@ -62,6 +62,9 @@ class JobInstructionWindowContractTest(unittest.TestCase):
         self.assertIn("revokeJobInstructionForm()", self.text)
         self.assertIn("store.requestId !== submitted.requestId", self.text)
         self.assertIn("store.text !== submitted.text", self.text)
+        self.assertIn("store.requestId = null", self.text)
+        self.assertIn("store.text = null", self.text)
+        self.assertIn("{ requestId: submitted.requestId, text: submitted.text }", self.text)
         self.assertIn("viewToken !== jobViewToken", self.text)
         self.assertIn("jobInstructionStores", self.text)
         self.assertNotIn("localStorage.setItem('jobInstruction", self.text)
@@ -157,6 +160,20 @@ class JobInstructionAcceptanceApiTest(unittest.TestCase):
         replay = json.loads(raw)
         self.assertTrue(replay["idempotent_replay"])
         self.assertEqual(len(self.events(job["id"])), 1)
+
+    def test_new_key_same_content_after_confirmation_is_a_new_receipt(self):
+        job = self.job()
+        path = "/api/jobs/%s/instructions" % job["id"]
+        body = {"instruction": "同文但新逻辑提交"}
+        status, raw = self.req(
+            "POST", path, body, self.write_headers("first-confirm"))
+        self.assertEqual(status, 202, raw)
+        self.assertFalse(json.loads(raw)["idempotent_replay"])
+        status, raw = self.req(
+            "POST", path, body, self.write_headers("second-confirm"))
+        self.assertEqual(status, 202, raw)
+        self.assertFalse(json.loads(raw)["idempotent_replay"])
+        self.assertEqual(len(self.events(job["id"])), 2)
 
     def test_same_key_different_content_is_conflict_not_new_receipt(self):
         job = self.job()
@@ -291,8 +308,39 @@ function pushEvents(events) { queue.push(async () => resp(200, {events})); }
   await sendJobInstruction();
   const sendsAfter = fetchCalls.filter(c => c.url.includes('/instructions'));
   out.sameKey = {before: aKeyBefore, after: sendsAfter.at(-1).opts.headers['Idempotency-Key'],
-    added: sendsAfter.length - sendsBefore, receipt: el('jiReceipt').textContent};
+    added: sendsAfter.length - sendsBefore, receipt: el('jiReceipt').textContent,
+    firstReceiptMeta: instructionStore('A').receipt.meta};
   out.executionWords = /等待|未执行|已执行/.test(el('jiReceipt').textContent);
+  // 已确认后再次明确提交同一文字：新键，不得回放旧收件。
+  el('jiText').value = 'A 未知草稿';
+  queue.push(async () => resp(202, {delivery: 'pending_checkpoint', idempotent_replay: false}));
+  await sendJobInstruction();
+  const sendsAfterConfirm = fetchCalls.filter(c => c.url.includes('/instructions'));
+  out.afterConfirm = {
+    firstKey: sendsAfterConfirm.at(-2).opts.headers['Idempotency-Key'],
+    secondKey: sendsAfterConfirm.at(-1).opts.headers['Idempotency-Key'],
+    receipt: el('jiReceipt').textContent,
+    receiptMeta: instructionStore('A').receipt.meta,
+    draft: el('jiText').value
+  };
+  // 事件核对确认后，同样文字再次提交也要换新键。
+  pushJob('K', 'K 作业');
+  await viewJob('K');
+  el('jiText').value = '事件确认文字';
+  queue.push(async () => resp(500, {accepted: 'unknown', error_code: 'ACCEPTANCE_UNKNOWN'}));
+  await sendJobInstruction();
+  const k1 = fetchCalls.filter(c => c.url.includes('/instructions')).at(-1).opts.headers['Idempotency-Key'];
+  const kStore = instructionStore('K');
+  pushEvents([{type: 'instruction_received', payload: {
+    request_id: k1, instruction: '事件确认文字', delivery: 'pending_checkpoint'}}]);
+  await checkJobInstructionEvents();
+  el('jiText').value = '事件确认文字';
+  queue.push(async () => resp(202, {delivery: 'pending_checkpoint', idempotent_replay: false}));
+  await sendJobInstruction();
+  const k2 = fetchCalls.filter(c => c.url.includes('/instructions')).at(-1).opts.headers['Idempotency-Key'];
+  out.afterEventConfirm = {firstKey: k1, secondKey: k2,
+    receipt: el('jiReceipt').textContent,
+    confirmedMeta: kStore.receipt && kStore.receipt.meta};
   // D：防重复点击——请求在途时第二次 send 不得再发请求。
   pushJob('D', 'D 作业');
   await viewJob('D');
@@ -435,6 +483,22 @@ function pushEvents(events) { queue.push(async () => resp(200, {events})); }
                                           "sendDisabled": True, "posts": 0})
         self.assertIn("已接收", out["recovered"]["receipt"])
         self.assertEqual(out["recovered"]["draft"], "")
+
+    def test_confirmed_receipt_requires_new_key_for_identical_text(self):
+        out = self._run("")
+        # 未确认时手动重试沿用原键。
+        self.assertEqual(out["sameKey"]["before"], out["sameKey"]["after"])
+        # 确认后再次同文提交是新逻辑请求，键必须不同。
+        self.assertNotEqual(out["afterConfirm"]["firstKey"],
+                            out["afterConfirm"]["secondKey"])
+        self.assertIn("已接收", out["afterConfirm"]["receipt"])
+        self.assertEqual(out["afterConfirm"]["receiptMeta"]["requestId"],
+                         out["afterConfirm"]["secondKey"])
+        self.assertEqual(out["afterConfirm"]["draft"], "")
+        # 事件核对确认后同样文字也必须换新键。
+        self.assertNotEqual(out["afterEventConfirm"]["firstKey"],
+                            out["afterEventConfirm"]["secondKey"])
+        self.assertIn("已接收", out["afterEventConfirm"]["receipt"])
 
     def test_conflict_old_event_and_late_query_cannot_clear_new_draft(self):
         out = self._run("")

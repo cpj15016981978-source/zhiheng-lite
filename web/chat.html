@@ -2385,8 +2385,8 @@
     if (ta) instructionStore(selectedJobId).draft = ta.value;
   }
 
-  function setStoreReceipt(store, text, kind) {
-    store.receipt = text ? { text: text, kind: kind || '' } : null;
+  function setStoreReceipt(store, text, kind, meta) {
+    store.receipt = text ? { text: text, kind: kind || '', meta: meta || null } : null;
   }
 
   function renderJobInstruction() {
@@ -2502,7 +2502,11 @@
       if (store.requestId !== submitted.requestId || store.text !== submitted.text) return;
       if (r.status === 202 || (r.ok && d.delivery === 'pending_checkpoint')) {
         const replay = d.idempotent_replay ? '（同一请求键回执）' : '';
-        setStoreReceipt(store, '已接收' + replay + '（由检查点交付）。', 'ok');
+        setStoreReceipt(store, '已接收' + replay + '（由检查点交付）。', 'ok',
+          { requestId: submitted.requestId, text: submitted.text });
+        // 已确认收件，不再是未决逻辑提交；下一次明确同文提交必须换新键。
+        store.requestId = null;
+        store.text = null;
         if (store.draft === submitted.text) {
           store.draft = '';
           if (selectedJobId === jobId && normalizeInstruction(($('#jiText') || {}).value) === submitted.text) {
@@ -2531,9 +2535,8 @@
       }
     } finally {
       clearTimeout(timer);
-      if (store.requestId === submitted.requestId && store.text === submitted.text) {
-        store.inFlight = false;
-      }
+      // 202 确认会清空未决 requestId/text，但本次请求仍必须释放 inFlight。
+      if (jobInstructionStores.get(jobId) === store) store.inFlight = false;
       if (selectedJobId === jobId) renderJobInstruction();
     }
   }
@@ -2571,7 +2574,11 @@
         // 冲突后/用户改稿后撞见旧内容收件：只报告旧提交，不能认新草稿。
         setStoreReceipt(store, '事件核对：匹配到该请求键的旧内容收件；当前草稿不同，未视为当前内容已收。', 'warn');
       } else {
-        setStoreReceipt(store, '已接收（事件核对匹配本作业、请求键与内容；由检查点交付）。', 'ok');
+        setStoreReceipt(store, '已接收（事件核对匹配本作业、请求键与内容；由检查点交付）。', 'ok',
+          { requestId: submitted.requestId, text: submitted.text });
+        // 事件核对确认后同样结束未决提交，下一次同文提交用新键。
+        store.requestId = null;
+        store.text = null;
         if (store.draft === submitted.text) {
           store.draft = '';
           if (selectedJobId === jobId && normalizeInstruction(($('#jiText') || {}).value) === submitted.text) {
