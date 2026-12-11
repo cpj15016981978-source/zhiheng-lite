@@ -2373,20 +2373,27 @@
     await loadJobs();
   }
   function closeJobs() {
+    // 关闭即让在途列表回包失效，晚到成功/失败不得改新打开的状态。
+    jobsListToken += 1;
+    jobsListReady = false;
+    jobsListIds = new Set();
     saveCurrentDraft();
     hideJobInstruction();
     $('#jobsMask').classList.remove('show');
   }
   async function loadJobs() {
+    const listToken = ++jobsListToken;
     try {
       // 列表在途期间一律锁定；即使详情先成功，也不能提前开放发送。
       jobsListReady = false;
       jobsListIds = new Set();
       lockJobInstructionDom();
       const r = await fetch('/api/jobs');
+      if (listToken !== jobsListToken) return;
       // 非 2xx 不是空作业列表；必须在渲染前按失败关闭。
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const d = await r.json();
+      if (listToken !== jobsListToken) return;
       const list = d.items || [];
       const w = d.worker || {};
       jobsListIds = new Set(list.map(x => String(x.id)));
@@ -2428,6 +2435,8 @@
         renderJobInstruction();
       }
     } catch (e) {
+      // 旧一代列表失败晚到：静默丢弃，不能关闭当前详情/提示或改发送资格。
+      if (listToken !== jobsListToken) return;
       jobsListReady = false;
       jobsListIds = new Set();
       hideJobInstruction();
@@ -2440,6 +2449,7 @@
   let selectedJob = null;
   let loadedJobId = null;
   let jobViewToken = 0;
+  let jobsListToken = 0;
   let jobsListReady = false;
   let jobsListIds = new Set();
 

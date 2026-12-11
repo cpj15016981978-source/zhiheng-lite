@@ -242,19 +242,23 @@ class JobInstructionInteractiveTest(unittest.TestCase):
 
     def _run(self, scenario):
         text = HTML.read_text(encoding="utf-8")
-        start = text.index("  const jobInstructionStores = new Map();")
+        start = text.index("  function closeJobs() {")
         end = text.index("  async function jobAction", start)
         block = text[start:end]
         harness = r'''
 const els = {};
 function el(id) {
-  if (!els[id]) els[id] = {id, hidden: false, value: '', textContent: '', className: '', disabled: false};
+  if (!els[id]) els[id] = {id, hidden: false, value: '', textContent: '', className: '', disabled: false,
+    innerHTML: '', classList: {add(){}, remove(){}, contains(){return false}},
+    querySelectorAll(){ return []; }};
   return els[id];
 }
 function $(sel) { return el(String(sel).replace(/^#/, '')); }
+function escapeHtml(s) { return String(s == null ? '' : s); }
+document_get_by_id = (id) => el(id);
 global.window = {__DSH_NONCE__: 'nonce-test',
   crypto: {randomUUID: (() => { let n = 0; return () => 'uuid-' + (++n); })()}};
-global.document = {querySelector: () => null};
+global.document = {querySelector: () => null, getElementById: (id) => el(id)};
 const fetchCalls = [];
 const queue = [];
 global.fetch = async (url, opts) => {
@@ -273,6 +277,7 @@ function pushJob(id, title) {
   queue.push(async () => resp(200, {events: []}));
 }
 function pushEvents(events) { queue.push(async () => resp(200, {events})); }
+function deferred() { let resolve, reject; const promise = new Promise((res, rej) => { resolve = res; reject = rej; }); return {promise, resolve, reject}; }
 ''' + block + r'''
 // Controlled harness represents a successful /api/jobs list containing these test jobs.
 jobsListReady = true;
@@ -499,6 +504,70 @@ jobsListIds = new Set(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'K', 'M']);
     hidden: el('jobInstruction').hidden,
     sendDisabled: el('jiSend').disabled
   };
+
+  // O1：旧 A 列表成功晚到 + B 列表仍待；真实调用发送函数也必须零 POST。
+  hideJobInstruction();
+  jobsListReady = false; jobsListIds = new Set();
+  const oldA = deferred(), newB = deferred();
+  queue.push(async () => oldA.promise);
+  const pOldA = loadJobs();
+  queue.push(async () => newB.promise);
+  const pNewB = loadJobs();
+  pushJob('B', 'B 作业');
+  await viewJob('B');
+  const postsBeforeOverlap = fetchCalls.filter(c => c.url.includes('/instructions')).length;
+  await sendJobInstruction();
+  oldA.resolve(resp(200, {items: [{id: 'B', title: 'B 作业', action_type: 'agent_step'}], worker: {}}));
+  await pOldA;
+  out.overlapOldSuccess = {
+    formHidden: el('jobInstruction').hidden,
+    sendDisabled: el('jiSend').disabled,
+    posts: fetchCalls.filter(c => c.url.includes('/instructions')).length - postsBeforeOverlap
+  };
+  newB.resolve(resp(503, {error: 'injected 503'}, false));
+  await pNewB;
+  await sendJobInstruction();
+  out.overlapOldSuccess.after503Posts =
+    fetchCalls.filter(c => c.url.includes('/instructions')).length - postsBeforeOverlap;
+  out.overlapOldSuccess.after503Hidden = el('jobInstruction').hidden;
+
+  // O2：旧 A 列表失败晚到，不能关闭已确认的 B。
+  hideJobInstruction();
+  jobsListReady = false; jobsListIds = new Set();
+  const oldA2 = deferred(), newB2 = deferred();
+  queue.push(async () => oldA2.promise);
+  const pOldA2 = loadJobs();
+  queue.push(async () => newB2.promise);
+  const pNewB2 = loadJobs();
+  pushJob('B', 'B 作业');
+  await viewJob('B');
+  newB2.resolve(resp(200, {items: [{id: 'B', title: 'B 作业', action_type: 'agent_step'}], worker: {}}));
+  await pNewB2;
+  out.oldFailureLateBefore = {
+    hidden: el('jobInstruction').hidden,
+    sendDisabled: el('jiSend').disabled
+  };
+  oldA2.reject(new Error('injected old list fail'));
+  await pOldA2;
+  out.oldFailureLateAfter = {
+    hidden: el('jobInstruction').hidden,
+    sendDisabled: el('jiSend').disabled
+  };
+
+  // O3：关闭后旧列表成功晚到，不能重新开放。
+  hideJobInstruction();
+  jobsListReady = false; jobsListIds = new Set();
+  const oldClosed = deferred();
+  queue.push(async () => oldClosed.promise);
+  const pOldClosed = loadJobs();
+  closeJobs();
+  oldClosed.resolve(resp(200, {items: [{id: 'B', title: 'B 作业', action_type: 'agent_step'}], worker: {}}));
+  await pOldClosed;
+  out.closedOldList = {
+    hidden: el('jobInstruction').hidden,
+    ready: jobsListReady,
+    sendDisabled: el('jiSend').disabled
+  };
   console.log('@@DUI@@' + JSON.stringify(out));
 })().catch(e => { console.error(e && e.stack || e); process.exit(1); });
 '''
@@ -526,6 +595,22 @@ jobsListIds = new Set(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'K', 'M']);
         self.assertEqual(gate["posts"], 0)
         self.assertFalse(gate["recovered"]["hidden"])
         self.assertFalse(gate["recovered"]["sendDisabled"])
+
+    def test_overlapping_list_generations_cannot_unlock_or_close(self):
+        out = self._run("")
+        o1 = out["overlapOldSuccess"]
+        self.assertTrue(o1["formHidden"])
+        self.assertTrue(o1["sendDisabled"])
+        self.assertEqual(o1["posts"], 0)
+        self.assertTrue(o1["after503Hidden"])
+        self.assertEqual(o1["after503Posts"], 0)
+        self.assertFalse(out["oldFailureLateBefore"]["hidden"])
+        self.assertFalse(out["oldFailureLateBefore"]["sendDisabled"])
+        self.assertFalse(out["oldFailureLateAfter"]["hidden"])
+        self.assertFalse(out["oldFailureLateAfter"]["sendDisabled"])
+        self.assertTrue(out["closedOldList"]["hidden"])
+        self.assertFalse(out["closedOldList"]["ready"])
+        self.assertTrue(out["closedOldList"]["sendDisabled"])
 
     def test_switch_unknown_same_key_and_no_execution_claim(self):
         out = self._run("")
@@ -601,3 +686,4 @@ jobsListIds = new Set(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'K', 'M']);
 
 if __name__ == "__main__":
     unittest.main()
+
