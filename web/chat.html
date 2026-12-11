@@ -1,4 +1,4 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
@@ -85,6 +85,42 @@
   .side-nav { display:flex; gap:8px; padding:10px 14px; border-top:1px solid var(--line); }
   .side-nav a { color:var(--accent); font-size:12px; text-decoration:none; }
   .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .settings-gear {
+    position: fixed; left: 14px; bottom: 14px; z-index: 80;
+    width: 34px; height: 34px; border-radius: 50%;
+    border: 1px solid var(--line); background: #101c25; color: var(--muted);
+    cursor: pointer; font-size: 17px; line-height: 1;
+  }
+  .settings-gear:hover { color: var(--accent); border-color: var(--accent2); }
+  .model-wrap, .voice-wrap { position: relative; }
+  .model-current { display: flex; align-items: center; gap: 4px; max-width: 220px; }
+  .model-current .caret { font-size: 9px; opacity: .7; }
+  .model-menu {
+    display: none; position: absolute; right: 0; top: calc(100% + 6px); z-index: 100;
+    background: #0d1820; border: 1px solid var(--line); border-radius: 9px; padding: 6px;
+  }
+  .model-menu.show { display: block; }
+  .model-menu select { max-width: 250px; }
+  .voice-menu {
+    position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 100;
+    min-width: 130px; padding: 5px; background: #0d1820; border: 1px solid var(--line);
+    border-radius: 9px; display: flex; flex-direction: column; gap: 3px;
+  }
+  .voice-menu[hidden] { display: none; }
+  .voice-menu button { text-align: left; border: 0; background: transparent; color: var(--text); padding: 6px 8px; border-radius: 6px; cursor: pointer; font-size: 12px; }
+  .voice-menu button:hover { background: var(--panel); color: var(--accent); }
+  .composer-main-row .spacer { flex: 1; }
+  .send-slot { display: inline-flex; align-items: center; }
+  .send-slot .send, .send-slot .stop { margin-left: 0; }
+  .composer-main-row .mic-btn { font-size: 15px; padding: 4px 8px; }
+  .composer-main-row .voice-caret { padding: 4px 5px; color: var(--muted); }
+  .composer-main-row .net-btn { font-size: 11px; }
+  .settings-links { display: flex; flex-wrap: wrap; gap: 8px 14px; padding: 10px 0 4px; border-top: 1px solid var(--line); font-size: 12px; }
+  .settings-links a { color: var(--accent); text-decoration: none; }
+  .settings-links button { padding: 0; border: 0; background: transparent; color: var(--accent); font-size: 12px; cursor: pointer; }
+  .rail-job { flex: 0 0 auto; max-height: 46%; overflow: auto; padding: 8px 12px 10px; border-top: 1px solid var(--line); }
+  .rail-job .job-instruction { margin: 0; }
+  .task-rail-head a.ghost { text-decoration: none; font-size: 11px; }
   .app.left-collapsed .sidebar { display: none; }
   .task-rail {
     width: 320px; flex: 0 0 320px; min-width: 0; background: #0d1820;
@@ -432,28 +468,29 @@
     <div class="side-search"><input id="sessionSearch" placeholder="搜索对话…" /></div>
     <label class="arch-toggle"><input type="checkbox" id="showArchived" /> 显示归档</label>
     <div class="sessions" id="sessions"></div>
-    <div class="side-nav"><a href="/files">文件审批</a><a href="/coordinator">协调者</a><a href="/privacy">隐私</a><a href="/capabilities">能力</a></div>
-    <div class="side-foot">知衡记得你，月白回答你。</div>
   </aside>
+  <button class="settings-gear" id="settingsGear" title="设置" aria-label="设置">⚙</button>
 
   <main class="main">
     <header class="top">
       <button class="ghost" id="leftToggle" title="收起/展开会话栏" aria-label="收起或展开会话栏" aria-expanded="true">☰</button>
       <div class="title" id="chatTitle">新对话</div>
-      <span class="pill" id="modePill">月白 · 标准</span>
+      <span class="pill" id="modePill" style="display:none">月白 · 标准</span>
       <span class="spacer"></span>
-      <div class="more-wrap">
-        <button class="ghost" id="taskRailToggle" title="任务" aria-label="任务" aria-expanded="true">任务</button>
-        <a class="ghost" href="/memory" title="记忆健康" style="text-decoration:none">记忆</a>
-        <button class="ghost" id="moreBtn" title="设置与更多">⋯</button>
-        <div class="more-menu" id="moreMenu">
-          <button id="themeBtn">主题：暖白</button>
-          <button id="regen">重新生成</button>
-          <button id="exportBtn">导出</button>
-          <button id="settingsBtn">设置</button>
+      <div class="model-wrap">
+        <button class="ghost model-current" id="modelBtn" title="当前模型 / 切换">
+          <span id="modelMeta">模型未验证</span><span class="caret">▾</span>
+        </button>
+        <div class="model-menu" id="modelMenu">
+          <select id="modelSelect" title="当前模型；不改变联网总闸">
+            <option value="low">免费本地</option>
+            <option value="balanced">本地增强</option>
+            <option value="hybrid">混合 · 本地优先/API兜底</option>
+            <option value="cloud">API 模式</option>
+          </select>
         </div>
       </div>
-      <span class="meta" id="modelMeta">连接中…</span>
+      <button class="ghost" id="taskRailToggle" title="任务" aria-label="任务" aria-expanded="true">任务</button>
     </header>
 
     <section class="messages" id="messages">
@@ -481,23 +518,24 @@
              accept=".txt,.md,.py,.json,.csv,.log,.yaml,.yml,.html,.js,.ts,.sql,.pdf,.docx,.pptx,.xlsx,.xlsm,.png,.jpg,.jpeg,.webp,.bmp" />
       <div class="box">
         <textarea id="input" rows="1" placeholder="给月白发消息…（Enter 发送，Shift+Enter 换行）"></textarea>
-        <div class="row">
-          <button class="ghost" id="attachBtn">＋附件</button>
-          <button class="ghost" id="voiceBtn">按住说话</button>
-          <button class="ghost" id="streamVoiceBtn" title="边说边识别">连续听</button>
-          <button class="ghost" id="meetingBtn" title="会议转写，结束生成纪要">会议</button>
-          <button class="ghost" id="ttsBtn" title="让月白把回答念出来">朗读关</button>
-          <button class="ghost" id="streamBtn" title="边生成边念">流式关</button>
-          <button class="ghost" id="searchBtn" title="只控制本次搜索是否联网；总闸在设置">本次联网</button>
-          <span class="hint">AI 也会犯错，重要信息请核实</span>
-          <select class="model-select" id="modelSelect" title="模型选择；不改变联网总闸">
-            <option value="low">免费本地</option>
-            <option value="balanced">本地增强</option>
-            <option value="hybrid">混合 · 本地优先/API兜底</option>
-            <option value="cloud">API 模式</option>
-          </select>
-          <button class="send" id="send">发送</button>
-          <button class="stop" id="stop">停止</button>
+        <div class="row composer-main-row">
+          <button class="ghost" id="attachBtn" title="添加附件">＋</button>
+          <button class="ghost mic-btn" id="voiceBtn" title="按住说话" aria-label="按住说话">🎙</button>
+          <div class="voice-wrap">
+            <button class="ghost voice-caret" id="voiceMenuBtn" title="语音与朗读选项" aria-label="语音与朗读选项">▾</button>
+            <div class="voice-menu" id="voiceMenu" hidden>
+              <button id="streamVoiceBtn" title="边说边识别">连续听</button>
+              <button id="meetingBtn" title="会议转写，结束生成纪要">会议</button>
+              <button id="ttsBtn" title="让月白把回答念出来">朗读关</button>
+              <button id="streamBtn" title="边生成边念">流式关</button>
+            </div>
+          </div>
+          <button class="ghost net-btn" id="searchBtn" title="只控制本次搜索是否联网；总闸在设置">本次联网：关</button>
+          <span class="spacer"></span>
+          <div class="send-slot">
+            <button class="send" id="send">发送</button>
+            <button class="stop" id="stop">停止</button>
+          </div>
         </div>
       </div>
     </div>
@@ -505,6 +543,7 @@
   <aside class="task-rail" id="taskRail" aria-label="任务">
     <div class="task-rail-head">
       <b>任务</b>
+      <a class="ghost" href="/coordinator" title="协调者">协调者</a>
       <button id="taskRailRefresh" title="刷新任务">刷新</button>
       <button id="taskRailClose" title="收起任务栏" aria-label="收起任务栏">×</button>
     </div>
@@ -514,8 +553,21 @@
     <div class="task-detail" id="taskRailDetail">
       <div class="muted" style="font-size:11px">选择一条真实任务查看事件、收件与执行证据。</div>
     </div>
-    <div class="task-rail-actions">
-      <button id="taskRailOpen" class="primary" disabled>打开任务详情 / 补充指令</button>
+    <div class="rail-job" id="taskRailJob">
+      <div id="jobInstruction" class="job-instruction" hidden>
+        <div class="ji-head">
+          <b id="jiTitle">补充指令</b>
+          <span class="muted" id="jiJobId"></span>
+        </div>
+        <div id="jiUnsupported" class="muted" style="font-size:11px" hidden>该作业不是 agent_step，不能追加补充指令。</div>
+        <textarea id="jiText" maxlength="4000" placeholder="只发给当前选中的 agent_step 作业；不会发送到普通聊天。"></textarea>
+        <div class="code-row" style="margin-top:6px">
+          <button id="jiSend">发送补充指令</button>
+          <button class="ghost" id="jiCheck">查看事件核对</button>
+          <span id="jiHint" class="muted" style="font-size:11px;flex:1">补充指令只会在安全检查点被消费，不代表已执行。</span>
+        </div>
+        <div id="jiReceipt" class="ji-receipt" hidden></div>
+      </div>
     </div>
   </aside>
 </div>
@@ -587,20 +639,6 @@
     <div id="jobsList" class="code-out" style="max-height:260px">加载中…</div>
     <div class="muted" style="font-size:11px;margin:6px 0 2px">事件流</div>
     <div id="jobsEvents" class="code-out" style="max-height:180px;font-size:11px">点一条作业看事件。</div>
-    <div id="jobInstruction" class="job-instruction" hidden>
-      <div class="ji-head">
-        <b id="jiTitle">补充指令</b>
-        <span class="muted" id="jiJobId"></span>
-      </div>
-      <div id="jiUnsupported" class="muted" style="font-size:11px" hidden>该作业不是 agent_step，不能追加补充指令。</div>
-      <textarea id="jiText" maxlength="4000" placeholder="只发给当前选中的 agent_step 作业；不会发送到普通聊天。"></textarea>
-      <div class="code-row" style="margin-top:6px">
-        <button id="jiSend">发送补充指令</button>
-        <button class="ghost" id="jiCheck">查看事件核对</button>
-        <span id="jiHint" class="muted" style="font-size:11px;flex:1">补充指令只会在安全检查点被消费，不代表已执行。</span>
-      </div>
-      <div id="jiReceipt" class="ji-receipt" hidden></div>
-    </div>
     <div class="code-row" style="margin-top:8px">
       <button class="ghost" id="jobsRefresh">刷新</button>
       <button class="ghost" id="jobsAdd">新建作业</button>
@@ -806,7 +844,22 @@
     <div class="setting-row"><span>允许联网（总闸）</span><button class="ghost" id="networkBtn">读取中…</button><span id="networkMsg" class="muted">网页/API 共用</span></div>
     <div class="setting-row"><span>开机自启</span><button class="ghost" id="autostartBtn">读取中…</button><span id="autostartMsg" class="muted"></span></div>
     <div class="setting-row"><span>最近备份</span><button class="ghost" id="backupNow">立即备份</button><span id="backupMsg" class="muted"></span></div>
+    <div class="settings-links">
+      <a href="/files">待审批 / 文件审批</a>
+      <a href="/privacy">隐私</a>
+      <a href="/capabilities">能力</a>
+      <a href="/memory">记忆</a>
+      <button class="ghost" id="themeBtn">主题：暖白</button>
+    </div>
     <div class="settings-foot">Key 只在后端环境变量里，这里只显示是否配置，不显示 Key。</div>
+  </div>
+</div>
+<div id="legacyUi" hidden>
+  <button id="moreBtn"></button>
+  <div id="moreMenu">
+    <button id="regen"></button>
+    <button id="exportBtn"></button>
+    <button id="settingsBtn"></button>
   </div>
 </div>
 <div class="toast" id="toast"></div>
@@ -1102,10 +1155,16 @@
         (s.pinned ? '📌' : '⇧') + '</button>' +
         '<button class="ren" title="重命名">✎</button>' +
         '<button class="arch" title="' + (s.archived ? '取消归档' : '归档（只藏不删）') + '">' + (s.archived ? '▣' : '□') + '</button>' +
+        '<button class="exp" title="导出此会话">⇩</button>' +
         '<button class="del" title="删除">×</button></span>';
       d.querySelector('.pin').onclick = (e) => togglePin(s.id, e);
       d.querySelector('.ren').onclick = (e) => renameSession(s.id, e);
       d.querySelector('.arch').onclick = (e) => toggleArchive(s.id, e);
+      d.querySelector('.exp').onclick = (e) => {
+        e.stopPropagation();
+        selectSession(s.id);
+        setTimeout(exportSession, 0);
+      };
       d.querySelector('.del').onclick = (e) => deleteSession(s.id, e);
       sessionsEl.appendChild(d);
     }
@@ -1179,6 +1238,14 @@
         '<div class="content">' + md(m.content) + '</div></div></div>';
       row.querySelector('.msgcopy').onclick = () => copyMessage(m.content);
       row.querySelector('.msgquote').onclick = () => setQuote(m);
+      if (m.role !== 'user' && m === s.messages[s.messages.length - 1]) {
+        const regen = document.createElement('button');
+        regen.className = 'msgcopy msgregen';
+        regen.title = '重新生成最后一条回答';
+        regen.textContent = '重新生成';
+        regen.onclick = () => regenerate();
+        row.querySelector('.body').insertBefore(regen, row.querySelector('.bubble'));
+      }
       messagesEl.appendChild(row);
     }
     messagesEl.scrollTop = messagesEl.scrollHeight;
@@ -1445,8 +1512,9 @@
   }
   function setStreaming(on) {
     streaming = on;
-    // 连续对话：生成中仍允许输入/发送；停止按钮只停当前主分析流。
+    // 生成中同一位置切为停止；输入仍可编辑，停止行为沿用原逻辑。
     sendBtn.disabled = false;
+    sendBtn.style.display = on ? 'none' : 'inline-block';
     stopBtn.style.display = on ? 'inline-block' : 'none';
     inputEl.disabled = false;
   }
@@ -2758,14 +2826,13 @@
 
   function lockTaskRailDetail() {
     taskRailDetailId = null;
-    const open = $('#taskRailOpen');
-    if (open) open.disabled = true;
+    hideJobInstruction();
   }
 
   function clearTaskRailDetail(text) {
     taskRailSelected = null;
     taskRailDetailId = null;
-    $('#taskRailOpen').disabled = true;
+    hideJobInstruction();
     $('#taskRailDetail').innerHTML = '<div class="muted" style="font-size:11px">' +
       escapeHtml(text || '未选择任务。') + '</div>';
     $('#taskRailList').querySelectorAll('.task-item').forEach(el => el.classList.remove('active'));
@@ -2852,7 +2919,7 @@
       const responseId = String((job && job.id) || '').trim();
       if (!responseId || responseId !== id) {
         taskRailDetailId = null;
-        $('#taskRailOpen').disabled = true;
+        hideJobInstruction();
         $('#taskRailDetail').innerHTML =
           '<div class="muted" style="font-size:11px">任务详情返回的作业 ID 缺失或与请求不一致；' +
           '详情已清空，禁止打开。</div>';
@@ -2901,17 +2968,21 @@
           e.at + '  ' + e.type + '  ' + JSON.stringify(e.payload || {})).join('\n') || '没有事件') +
         '</div>';
       taskRailDetailId = id;
-      $('#taskRailOpen').disabled = !canInstruct || !taskRailCanOpen(id);
-      $('#taskRailOpen').textContent = canInstruct
-        ? '打开任务详情 / 补充指令'
-        : '该任务仅支持查看';
+      // 同栏复用既有补充指令表单：列表当前代 + 详情成功/ID 匹配后才解锁。
+      jobsListReady = true;
+      jobsListIds = new Set(taskRailListIds);
+      jobViewToken += 1;
+      selectedJobId = id;
+      selectedJob = job;
+      loadedJobId = id;
+      renderJobInstruction();
     } catch (e) {
       if (token !== taskRailToken) return;
       taskRailDetailId = null;
+      hideJobInstruction();
       $('#taskRailDetail').innerHTML =
         '<div class="muted" style="font-size:11px">任务详情不可用：' +
         escapeHtml(e.message) + '；没有伪造数据。</div>';
-      $('#taskRailOpen').disabled = true;
     }
   }
 
@@ -3368,7 +3439,21 @@
   };
   $('#taskRailClose').onclick = () => setTaskRailCollapsed(true);
   $('#taskRailRefresh').onclick = loadTaskRail;
-  $('#taskRailOpen').onclick = openTaskRailDetail;
+  $('#settingsGear').onclick = openSettings;
+  $('#modelBtn').onclick = (e) => {
+    e.stopPropagation();
+    $('#modelMenu').classList.toggle('show');
+  };
+  $('#voiceMenuBtn').onclick = (e) => {
+    e.stopPropagation();
+    const m = $('#voiceMenu');
+    m.hidden = !m.hidden;
+  };
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#modelMenu') && !e.target.closest('#modelBtn')) {
+      $('#modelMenu').classList.remove('show');
+    }
+  });
   let workbenchWasNarrow = window.innerWidth <= 980;
   if (workbenchWasNarrow) {
     setLeftCollapsed(true);
@@ -3555,7 +3640,7 @@
     webOn = !webOn;
     const b = $('#searchBtn');
     b.classList.toggle('search-on', webOn);
-    b.textContent = webOn ? '本次联网：开' : '本次联网';
+    b.textContent = webOn ? '本次联网：开' : '本次联网：关';
   };
   $('#fileInput').onchange = (e) => { addFiles(e.target.files); e.target.value = ''; };
   sendBtn.onclick = () => send();
@@ -3605,6 +3690,11 @@
       }
       if (cu.name) modelSelect.value = 'custom:' + cu.name;
       else modelSelect.value = d.mode || 'balanced';
+      const syncModelMeta = () => {
+        const label = modelSelect.options[modelSelect.selectedIndex]?.textContent;
+        if (label) modelMeta.textContent = label;
+      };
+      syncModelMeta();
       modePill.textContent = '月白 · ' + (modelSelect.options[modelSelect.selectedIndex]?.textContent || '标准');
       modelSelect.onchange = async () => {
         try {
@@ -3616,10 +3706,12 @@
           const dd = await rr.json();
           if (!rr.ok) throw new Error(dd.error || '失败');
           modePill.textContent = '月白 · ' + modelSelect.options[modelSelect.selectedIndex].textContent;
+          modelMeta.textContent = modelSelect.options[modelSelect.selectedIndex].textContent;
+          $('#modelMenu').classList.remove('show');
           toast('已切换');
         } catch (e) { toast('切换失败：' + e.message); }
       };
-    } catch (e) { toast('场景读取失败'); }
+    } catch (e) { modelMeta.textContent = '模型未验证'; toast('场景读取失败'); }
   }
 
   loadScenarios();
@@ -3634,8 +3726,8 @@
   }).catch(() => {});
 
   fetch('/api/health').then(r => r.json()).then(d => {
-    modelMeta.textContent = '在线 · ' + (d.model || 'mock');
-  }).catch(() => { modelMeta.textContent = '后端未连接'; });
+    modelMeta.title = '后端模型：' + (d.model || 'mock') + '；以当前选择器为准';
+  }).catch(() => { modelMeta.title = '后端未连接；模型状态未验证'; });
 
   renderAll();
   pullServer();
@@ -3644,3 +3736,4 @@
 </script>
 </body>
 </html>
+
