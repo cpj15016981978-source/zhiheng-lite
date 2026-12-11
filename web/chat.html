@@ -2796,6 +2796,21 @@
       if (token !== taskRailToken) return;
       if (!jr.ok || !er.ok) throw new Error('HTTP ' + jr.status + '/' + er.status);
       const job = await jr.json();
+      if (token !== taskRailToken) return;
+      if (!taskRailListIds.has(id) || String(taskRailSelected) !== id) {
+        clearTaskRailDetail('该任务已被最新列表替换；详情已清空。');
+        return;
+      }
+      // 详情响应必须绑定当前请求的非空作业 ID；缺失或错配不得渲染/解锁。
+      const responseId = String((job && job.id) || '').trim();
+      if (!responseId || responseId !== id) {
+        taskRailDetailId = null;
+        $('#taskRailOpen').disabled = true;
+        $('#taskRailDetail').innerHTML =
+          '<div class="muted" style="font-size:11px">任务详情返回的作业 ID 缺失或与请求不一致；' +
+          '详情已清空，禁止打开。</div>';
+        return;
+      }
       const d = await er.json();
       if (token !== taskRailToken) return;
       if (!taskRailListIds.has(id) || String(taskRailSelected) !== id) {
