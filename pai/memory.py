@@ -299,7 +299,6 @@ class _MemoryLease:
         self.depth = 0
         self._released = False
         if root is None:
-            mem._claim_conn(conn)
             mem._register_lease(self)
 
     def __enter__(self):
@@ -345,6 +344,7 @@ class Memory:
         self._closed = False
         self._active_leases = set()
         self._pending_conns = set()
+        self._held_conns = {}
         first = self._open_conn(init_schema=True)
         self._claim_conn(first)
         self._local.conn = first
@@ -384,13 +384,40 @@ class Memory:
             raise
 
     def _claim_conn(self, conn):
+        """隐式连接：pending->held 原子转移；close 已先发生则拒绝。"""
+        reject = False
         with self._conns_lock:
-            self._pending_conns.discard(conn)
+            if self._closed:
+                self._pending_conns.discard(conn)
+                self._conns.discard(conn)
+                reject = True
+            else:
+                self._pending_conns.discard(conn)
+                self._held_conns[conn] = threading.get_ident()
+        if reject:
+            self._close_rejected(conn)
+            raise sqlite3.ProgrammingError("Memory is closed")
 
     def _register_lease(self, lease):
+        """显式连接：pending->active 原子转移；close 先发生则拒绝。"""
+        reject = False
         with self._conns_lock:
-            self._pending_conns.discard(lease.conn)
-            self._active_leases.add(lease)
+            if self._closed:
+                self._pending_conns.discard(lease.conn)
+                self._conns.discard(lease.conn)
+                reject = True
+            else:
+                self._pending_conns.discard(lease.conn)
+                self._active_leases.add(lease)
+        if reject:
+            self._close_rejected(lease.conn)
+            raise sqlite3.ProgrammingError("Memory is closed")
+
+    def _close_rejected(self, conn):
+        try:
+            conn.close()
+        finally:
+            self._conn_slots.release()
 
     def _unregister_lease(self, lease):
         with self._conns_lock:
@@ -402,6 +429,7 @@ class Memory:
                 return
             self._conns.discard(conn)
             self._pending_conns.discard(conn)
+            self._held_conns.pop(conn, None)
         try:
             conn.close()
         finally:
@@ -1220,12 +1248,16 @@ class Memory:
         """停止新租约；空闲连接关闭，活动租约由持有线程收尾一次。"""
         self._closed = True
         self._local.conn = None
+        me = threading.get_ident()
         with self._conns_lock:
             active_conns = {lease.conn for lease in self._active_leases}
             pending = set(self._pending_conns)
+            held_mine = [c for c, owner in self._held_conns.items() if owner == me]
             idle_conns = [c for c in self._conns
-                          if c not in active_conns and c not in pending]
-        for conn in idle_conns:
+                          if c not in active_conns and c not in pending
+                          and c not in self._held_conns]
+            close_conns = idle_conns + held_mine
+        for conn in close_conns:
             self._close_owned_conn(conn)
 
     def _ensure_outbox_schema(self, conn=None):

@@ -532,6 +532,60 @@ class ExtraTurnsTest(_Base):
         self.assertTrue(errors, "隐式 conn 在 close 先发生时必须拒绝未交付连接")
         self.assertEqual(self.mem.active_connections, 0)
 
+    def test_close_after_pending_before_register_is_rejected(self):
+        entered = threading.Event(); resume = threading.Event()
+        orig = self.mem._register_lease
+        def blocked(lease):
+            entered.set()
+            if not resume.wait(10):
+                raise TimeoutError("register not resumed")
+            return orig(lease)
+        self.mem._register_lease = blocked
+        errors = []
+        delivered = []
+        def worker():
+            lease = None
+            try:
+                lease = self.mem.lease()
+                lease.__enter__()
+                delivered.append(lease)
+                lease.conn.execute("SELECT 1").fetchone()
+                lease.release()
+            except Exception as exc:
+                errors.append((type(exc).__name__, str(exc)))
+                if lease is not None and not delivered:
+                    try: lease.release()
+                    except Exception: pass
+        t = threading.Thread(target=worker, daemon=True); t.start()
+        self.assertTrue(entered.wait(8))
+        self.mem.close()
+        resume.set(); t.join(10)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(delivered, [], "close 先发生时不得交付租约；查询失败不算拒绝交付")
+        self.assertEqual(len(errors), 1, errors)
+        self.assertEqual(errors[0][0], "ProgrammingError")
+
+    def test_close_does_not_take_held_implicit_conn_from_owner_thread(self):
+        ready = threading.Event(); resume = threading.Event(); errors = []
+        def worker():
+            try:
+                c = self.mem.conn
+                c.execute("SELECT 1").fetchone()
+                ready.set()
+                if not resume.wait(10):
+                    raise TimeoutError("implicit not resumed")
+                c.execute("SELECT 1").fetchone()
+            except Exception as exc:
+                errors.append((type(exc).__name__, str(exc)))
+            finally:
+                self.mem.release_thread()
+        t = threading.Thread(target=worker, daemon=True); t.start()
+        self.assertTrue(ready.wait(8))
+        self.mem.close()
+        resume.set(); t.join(10)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(errors, [], "持有中的隐式连接不得被另一线程当空闲关闭")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
