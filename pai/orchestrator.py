@@ -1043,10 +1043,19 @@ class Orchestrator:
             b = io.BytesIO(); prs.save(b); return b.getvalue()
         return str(content or "").encode("utf-8")
 
-    def handle(self, text, channel="cli", council=None, on_delta=None, extra_rule=None,
-               ephemeral=False, model=None, on_reasoning=None, session_id=None,
-               context_profile=None, context_budget=None, on_stage=None,
-               extra_turns=None):
+    def handle(self, *args, **kwargs):
+        """外层租约清理：无论哪段抛错/提前返回，都不留线程连接。"""
+        try:
+            return self._chat_impl(*args, **kwargs)
+        finally:
+            mem = getattr(self, "mem", None)
+            if mem is not None and hasattr(mem, "release_thread"):
+                mem.release_thread()
+
+    def _chat_impl(self, text, channel="cli", council=None, on_delta=None, extra_rule=None,
+                   ephemeral=False, model=None, on_reasoning=None, session_id=None,
+                   context_profile=None, context_budget=None, on_stage=None,
+                   extra_turns=None):
         def stage(name):
             if on_stage is not None:
                 try:
@@ -1084,6 +1093,9 @@ class Orchestrator:
                 "cost": 0.0, "tokens": 0, "affect": None}}
 
         stage("context_start")
+        # 生成前租约：只覆盖读/写上下文构建，模型调用前释放。
+        pre_lease = self.mem.lease()
+        pre_lease.__enter__()
         # 能力路由：明确说“查书/查记忆/时间账本/今日简报”时直接执行，不走模型。
         cap = CR.dispatch(text, mem=self.mem)
         if cap is not None:
@@ -1222,6 +1234,7 @@ class Orchestrator:
         if TL.enabled() and council_models is None:
             prompt = prompt + "\n\n" + TL.instruction()
         stage("context_built")
+        pre_lease.release()
 
         stage("model_start")
         code_routed = False
@@ -1311,7 +1324,8 @@ class Orchestrator:
                 if M8.TOOLS[call["tool"]]["permission"] != "read":
                     model_out = "这个工具不可用。"
                 else:
-                    res = TL.run_tool(self.mem, call)
+                    with self.mem.lease():
+                        res = TL.run_tool(self.mem, call)
                     if res.get("ok"):
                         priced = False
                         try:
@@ -1342,6 +1356,8 @@ class Orchestrator:
             response = _compose_response(recalled, model_out, model_note)
         response += self._council_tail(council_models, proposals, council_failures, divergence)
         # M5：输出侧只删“假安慰”小句（重情绪时），不改信息、不加内容。
+        post_lease = self.mem.lease()
+        post_lease.__enter__()
         if not ephemeral:
             response = M5.modulate(response, affect_state)
             self.mem.write_episode("ai", response, sid)
@@ -1404,6 +1420,7 @@ class Orchestrator:
             trace["workspace"] = ws_trace
         if cascade_observe is not None:
             trace["cascade"] = cascade_observe
+        post_lease.release()
         return {"response": response, "trace": trace}
 
     @staticmethod

@@ -344,11 +344,18 @@ class OrchestratorSessionContextTest(_Base):
 
         MG.complete = _fake_complete([], gate=gate)
 
+        errors = []
+
         def run(text, sid):
             start.wait(timeout=30)
-            self.orch.handle(text, ephemeral=True, session_id=sid,
-                             context_profile="work",
-                             context_budget=dict(SESS.DEFAULT_BUDGET))
+            try:
+                for _ in range(100):
+                    self.orch.handle(text, ephemeral=True, session_id=sid,
+                                     context_profile="work",
+                                     context_budget=dict(SESS.DEFAULT_BUDGET))
+            except Exception as exc:
+                errors.append((threading.current_thread().name,
+                               type(exc).__name__, str(exc)))
 
         t_a = threading.Thread(target=run, name="t-A",
                                args=("A 问", "A"), daemon=True)
@@ -360,7 +367,7 @@ class OrchestratorSessionContextTest(_Base):
         t_a.join(timeout=45)
         t_b.join(timeout=45)
         self.assertFalse(t_a.is_alive() or t_b.is_alive(), "并行请求超时")
-        self.assertEqual(errors, [], "并行线程不应报错")
+        self.assertEqual(errors, [], "并行线程不应报错：%r" % (errors,))
         self.assertEqual(set(prompts), {"t-A", "t-B"})
         self.assertIn("A-ALPHA 这是上一轮的回答内容", prompts["t-A"])
         self.assertNotIn("B-BETA", prompts["t-A"])
@@ -390,6 +397,35 @@ class ExtraTurnsTest(_Base):
         self.assertNotIn("A-EPHEMERAL", ctx_b["prompt"])
 
 
+
+    def test_two_threads_get_distinct_memory_connections(self):
+        ids = []
+        def worker():
+            with self.mem.lease() as lease:
+                ids.append(id(lease.conn))
+        t1 = threading.Thread(target=worker, daemon=True)
+        t2 = threading.Thread(target=worker, daemon=True)
+        t1.start(); t2.start(); t1.join(10); t2.join(10)
+        self.assertFalse(t1.is_alive() or t2.is_alive())
+        self.assertEqual(len(ids), 2)
+        self.assertNotEqual(ids[0], ids[1], "并发上下文不得共用同一 sqlite 连接")
+
+    def test_generation_notebook_roundtrip_under_post_lease(self):
+        os.environ["PAI_MEMORY_BRAIN"] = "on"
+        self.addCleanup(os.environ.pop, "PAI_MEMORY_BRAIN", None)
+        self.orch.handle("记下本轮主线", session_id="NB")
+        data = self.mem.get_notebook("NB")
+        self.assertEqual(data.get("last_user"), "记下本轮主线")
+        self.assertIn("[test-mock]", data.get("last_answer", ""))
+
+    def test_ephemeral_trace_reads_version_without_new_episode(self):
+        before = len(self.mem.recent_episodes(200))
+        out = self.orch.handle("短问", ephemeral=True, session_id="E")
+        after = len(self.mem.recent_episodes(200))
+        self.assertEqual(before, after, "remember:false 不得新增 episode")
+        self.assertIn("version", out["trace"]["self"])
+        self.assertEqual(self.mem.get_notebook("E"), {},
+                         "remember:false 不得写 notebook")
 
 
 if __name__ == "__main__":

@@ -814,6 +814,17 @@ def _approval_ok(payload, kind):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def handle_one_request(self):
+        """每个 HTTP 请求线程结束前释放隐式/活动 Memory 租约，避免池泄漏。"""
+        try:
+            super().handle_one_request()
+        finally:
+            try:
+                if mem is not None:
+                    mem.release_thread()
+            except Exception:
+                pass
+
     try:
         _vp = Path(__file__).resolve().parent / "version.json"
         if not _vp.is_file():
