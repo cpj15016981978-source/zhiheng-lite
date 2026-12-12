@@ -7,16 +7,70 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="知衡" />
 <meta name="theme-color" content="#f3eee4" />
-<script>document.documentElement.dataset.theme=(localStorage.getItem("luwu_theme")||"warm");  async function reminderPoll() {
+<script>document.documentElement.dataset.theme=(localStorage.getItem("luwu_theme")||"warm");
+  // 提醒/定时报表提示：只认提醒通道，且必须由主界面真正显示后才回执。
+  // 回执失败不丢：本标签页会话(sessionStorage)记住已显示条目，下轮只补回执、不重复提示。
+  const REMINDER_CHANNEL_LABELS = { reminder: '提醒', report: '定时报表' };
+  const REMINDER_SHOWN_KEY = 'chuixue.reminder.shown.v1';
+  let reminderPollBusy = false;
+
+  function reminderShownIds() {
     try {
-      const r = await fetch('/api/reminders/pending'); const d = await r.json();
-      const items = d.items || [];
-      if (items.length) {
-        items.forEach(x => toast('提醒：' + x.message, 12000));
-        await fetch('/api/reminders/read', {method:'POST',headers:{'Content-Type':'application/json'},
-          body: JSON.stringify({ids: items.map(x => x.id)})});
+      const raw = sessionStorage.getItem(REMINDER_SHOWN_KEY) || '[]';
+      const ids = JSON.parse(raw);
+      return new Set(Array.isArray(ids) ? ids.map(Number).filter(Number.isFinite) : []);
+    } catch (e) { return new Set(); }
+  }
+  function reminderSaveShown(ids) {
+    try { sessionStorage.setItem(REMINDER_SHOWN_KEY, JSON.stringify(Array.from(ids))); }
+    catch (e) {}
+  }
+  function reminderPageVisible() {
+    return typeof document === 'undefined' || !document.visibilityState ||
+      document.visibilityState !== 'hidden';
+  }
+  async function reminderPoll() {
+    if (reminderPollBusy) return;
+    reminderPollBusy = true;
+    try {
+      // 页面不可见时不提示也不回执：确认只能发生在用户真的看到之后。
+      if (!reminderPageVisible()) return;
+      const r = await fetch('/api/reminders/pending');
+      if (!r || !r.ok) return;
+      const d = await r.json();
+      // 只处理提醒通道；主动推送（cli）等其它 outbox 消息归收件箱，不冒充提醒。
+      const items = (d.items || []).filter(x => x && !x.is_read &&
+        Object.prototype.hasOwnProperty.call(REMINDER_CHANNEL_LABELS, String(x.channel || '')));
+      const shown = reminderShownIds();
+      let changed = false;
+      for (const x of items) {
+        const id = Number(x.id);
+        if (!Number.isFinite(id) || shown.has(id)) continue;  // 本会话已提示过，不重复弹
+        if (typeof window.__zhShowReminder !== 'function') break;  // 界面未就绪：不显示也不回执
+        const ok = window.__zhShowReminder({
+          id: id,
+          trigger_id: x.trigger_id == null ? null : Number(x.trigger_id),
+          channel: String(x.channel),
+          kind: String(x.channel) === 'report' ? 'report' : 'reminder',
+          message: String(x.message || '')
+        });
+        if (!ok) continue;  // 没真正显示 → 本条不回执，下一轮再试
+        shown.add(id); changed = true;
       }
-    } catch (e) {}
+      if (changed) reminderSaveShown(shown);
+      if (!shown.size) return;
+      // 只回执本会话真正显示过的条目；服务器确认成功后才从待回执集合移除。
+      const ack = await fetch('/api/reminders/read', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: Array.from(shown) })
+      });
+      if (!ack || !ack.ok) return;  // 未确认：保留记录，下轮只补回执、不重复提示
+      reminderSaveShown(new Set());
+    } catch (e) {
+    } finally {
+      reminderPollBusy = false;
+    }
   }
   setInterval(reminderPoll, 15000); setTimeout(reminderPoll, 1500);
 </script>
@@ -1058,10 +1112,22 @@
       body: JSON.stringify({ id })
     }).catch(() => {});
   }
-  function toast(text) {
+  function toast(text, ms) {
     toastEl.textContent = text; toastEl.classList.add('show');
-    clearTimeout(toastEl._t); toastEl._t = setTimeout(() => toastEl.classList.remove('show'), 1800);
+    clearTimeout(toastEl._t);
+    const life = Number(ms) > 0 ? Number(ms) : 1800;
+    toastEl._t = setTimeout(() => toastEl.classList.remove('show'), life);
   }
+  // 提醒提示的界面落点：head 里的轮询只负责领取/回执，真正显示在这里。
+  // 没显示成功（页面隐藏/消息为空）返回 false，轮询就不会回执，也不会算作已送达。
+  window.__zhShowReminder = function (item) {
+    if (!item || !item.message) return false;
+    if (document.visibilityState === 'hidden') return false;
+    const label = item.kind === 'report' ? '定时报表' : '提醒';
+    const tag = item.trigger_id == null ? '' : ' #' + item.trigger_id;
+    toast(label + tag + '：' + String(item.message).slice(0, 500), 12000);
+    return true;
+  };
   async function copyMessage(text) {
     const s = String(text == null ? '' : text);
     try {
@@ -1668,7 +1734,7 @@
     try {
       const r = await fetch('/api/chat', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, remember: false }), signal: ctl.signal
+        body: JSON.stringify({ text, remember: false, session_id: s.id }), signal: ctl.signal
       });
       const d = await r.json();
       ai.content = d.response || d.error || '（没有返回）';
@@ -1806,7 +1872,7 @@
       try {
         const r = await fetch('/api/chat', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: finalText, remember: false, model }),
+          body: JSON.stringify({ text: finalText, remember: false, model, session_id: gen.sessionId }),
           signal: ctl.signal
         });
         const d = await r.json();
@@ -1861,6 +1927,12 @@
     };
     const dispatch = (name, raw) => {
       if (!genLive() || fallbackStarted) return;
+      if (name === 'delta' && !window.__zhFirstTokenMarked) {
+        window.__zhFirstTokenMarked = true;
+        if (window.__ZH_GEN_DIAG__) {
+          try { performance.mark('zh-first-token'); } catch (e) {}
+        }
+      }
       try {
         const d = JSON.parse(raw || '{}');
         if (name === 'status') { if (d.text) toast(d.text, 8000); return; }
@@ -1886,11 +1958,12 @@
         if (name === 'error' && d.error) ai.reasoning += '\n[流式错误] ' + d.error;
       } catch (e) {}
     };
+    window.__zhFirstTokenMarked = false;
     (async () => {
       try {
         const resp = await fetch('/api/events', {
           method: 'POST', headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({text, model: model || ''}), signal: ctrl.signal
+          body: JSON.stringify({text, model: model || '', session_id: s.id}), signal: ctrl.signal
         });
         if (!genLive()) return;
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
@@ -3578,7 +3651,12 @@
     }
     workbenchWasNarrow = narrow;
   });
-  loadTaskRail();
+  // 右栏已收起（窄窗）时按需加载，不在首屏预读；展开时 setTaskRailCollapsed 会补拉。
+  if (!document.querySelector('.app').classList.contains('task-collapsed')) {
+    loadTaskRail();
+  } else {
+    taskRailNote('右栏已收起，展开后加载任务。');
+  }
   $('#settingsBtn').onclick = openSettings;
   const moreMenu = $('#moreMenu');
   const closeMore = () => moreMenu.classList.remove('show');

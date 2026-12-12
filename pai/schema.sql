@@ -10,6 +10,8 @@ CREATE TABLE IF NOT EXISTS episodes (
   session_id TEXT
 );
 
+CREATE INDEX IF NOT EXISTS idx_episodes_session_id ON episodes(session_id, id);
+
 CREATE TABLE IF NOT EXISTS facts (
   id                INTEGER PRIMARY KEY AUTOINCREMENT,
   subject           TEXT NOT NULL,
@@ -64,7 +66,8 @@ CREATE TABLE IF NOT EXISTS outbox (
   trigger_id INTEGER,
   channel    TEXT NOT NULL DEFAULT "cli",  -- 未来: cli | web_push | email ...
   message    TEXT NOT NULL,
-  is_read    INTEGER NOT NULL DEFAULT 0
+  is_read    INTEGER NOT NULL DEFAULT 0,
+  dedupe_key TEXT NOT NULL DEFAULT ''   -- 空=旧调用；提醒/报表写入用稳定投递键去重
 );
 
 -- Phase5 新增：事实改口留痕。upsert_fact 覆盖旧值时先把旧值写这里，

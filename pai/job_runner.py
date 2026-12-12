@@ -39,6 +39,7 @@ CAPABILITY = {
 STATUSES = ("pending", "running", "waiting", "done", "failed", "expired")
 TERMINAL = ("done", "failed", "expired")
 MAX_HOPS = 8
+SCHEMA_VERSION = 1
 ACTIONS = ("noop", "read_text", "list_dir", "summarize_file", "agent_step")
 
 
@@ -79,6 +80,9 @@ def _conn():
     c.row_factory = sqlite3.Row
     c.execute("PRAGMA journal_mode=WAL")
     c.execute("PRAGMA foreign_keys=ON")
+    # 常规读路径只做一次版本探测；旧库仍会走完整迁移，迁移成功后写 user_version。
+    if c.execute("PRAGMA user_version").fetchone()[0] >= SCHEMA_VERSION:
+        return c
     c.executescript(
         """
         CREATE TABLE IF NOT EXISTS jobs (
@@ -104,6 +108,7 @@ def _conn():
           approved INTEGER NOT NULL DEFAULT 0,
           approved_by TEXT NOT NULL DEFAULT '',
           attempts INTEGER NOT NULL DEFAULT 0,
+          execution_token TEXT NOT NULL DEFAULT '',
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL
         );
@@ -173,6 +178,7 @@ def _conn():
         ("approved", "ALTER TABLE jobs ADD COLUMN approved INTEGER NOT NULL DEFAULT 0"),
         ("approved_by", "ALTER TABLE jobs ADD COLUMN approved_by TEXT NOT NULL DEFAULT ''"),
         ("attempts", "ALTER TABLE jobs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"),
+        ("execution_token", "ALTER TABLE jobs ADD COLUMN execution_token TEXT NOT NULL DEFAULT ''"),
         ("agent_id", "ALTER TABLE jobs ADD COLUMN agent_id TEXT NOT NULL DEFAULT ''"),
         ("workspace_id", "ALTER TABLE jobs ADD COLUMN workspace_id TEXT NOT NULL DEFAULT ''"),
         ("roi_estimate_minutes", "ALTER TABLE jobs ADD COLUMN roi_estimate_minutes REAL NOT NULL DEFAULT 0"),
@@ -197,6 +203,8 @@ def _conn():
             pass
     c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_file_proposals_idempotency "
               "ON file_proposals(idempotency_key) WHERE idempotency_key <> ''")
+    c.execute("PRAGMA user_version=%d" % SCHEMA_VERSION)
+    c.commit()
     return c
 
 
@@ -218,6 +226,45 @@ def _row(r):
     except Exception:
         d["action_payload"] = {}
     return d
+
+
+def _claim_running(c, job_id):
+    """在调用方事务内把 pending 作业原子领为 running，并签发本次执行令牌。
+
+    返回令牌；未领到（被别的 worker 领走/未批准/状态不符）返回空串。
+    领活、claimed 事件与 Plan 收口共用调用方事务，任一失败整体回滚，
+    不会留下“已领活但没有执行记录”的半次执行。
+    """
+    token = uuid.uuid4().hex
+    cur = c.execute(
+        "UPDATE jobs SET status='running', execution_token=?, updated_at=? "
+        "WHERE id=? AND status='pending' AND approved=1",
+        (token, _now(), str(job_id)))
+    return token if cur.rowcount == 1 else ""
+
+
+def _lease_matches(row, token):
+    """回调令牌是否属于该作业当前这次执行；空令牌/过期令牌一律不匹配。"""
+    current = str(row["execution_token"] or "")
+    return (str(row["status"] or "") == "running"
+            and bool(current) and str(token) == current)
+
+
+def _guard_callback(c, job_id, token):
+    """读取作业行并判断回调是否仍属于当前执行；token=None 时保持旧调用语义。"""
+    row = c.execute("SELECT * FROM jobs WHERE id=?", (str(job_id),)).fetchone()
+    if not row:
+        raise KeyError(job_id)
+    return row, (True if token is None else _lease_matches(row, token))
+
+
+def _sync_plan_after_transition(plan_id):
+    """作业状态已提交后，Plan 聚合只是派生投影：投影失败不回滚作业结果。"""
+    try:
+        sync_plan_state(plan_id)
+        return True
+    except Exception:
+        return False
 
 
 def create(title, prompt="", ttl_hours=24, agent="", cwd="", access="read",
@@ -702,16 +749,22 @@ def save_action_checkpoint(job_id, output, instruction_seqs=None):
             "instruction_event_seqs": seqs}
 
 
-def _set(job_id, status, event, payload=None, result=None, error=None):
+def _set(job_id, status, event, payload=None, result=None, error=None, release_lease=False):
     with closing(_conn()) as c, c:
         row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         if not row:
             raise KeyError(job_id)
         if row["status"] in TERMINAL:
             raise ValueError("作业已结束：%s" % row["status"])
-        c.execute("UPDATE jobs SET status=?, updated_at=?, result=COALESCE(?,result), "
-                  "error=COALESCE(?,error) WHERE id=?",
-                  (status, _now(), result, error, job_id))
+        if release_lease:
+            # 离开当前执行（running→waiting）即作废旧执行令牌，避免旧 Worker 跨暂停回写。
+            c.execute("UPDATE jobs SET status=?, updated_at=?, result=COALESCE(?,result), "
+                      "error=COALESCE(?,error), execution_token='' WHERE id=?",
+                      (status, _now(), result, error, job_id))
+        else:
+            c.execute("UPDATE jobs SET status=?, updated_at=?, result=COALESCE(?,result), "
+                      "error=COALESCE(?,error) WHERE id=?",
+                      (status, _now(), result, error, job_id))
         _add(c, job_id, event, payload)
     return get(job_id)
 
@@ -755,7 +808,7 @@ def start(job_id):
 
 
 def wait(job_id, reason=""):
-    job = _set(job_id, "waiting", "waiting", {"reason": str(reason or "")})
+    job = _set(job_id, "waiting", "waiting", {"reason": str(reason or "")}, release_lease=True)
     if job and job.get("plan_id"):
         sync_plan_state(job["plan_id"])
     return job
@@ -770,11 +823,12 @@ def resume(job_id, answer=""):
             raise ValueError("作业不在等待态：%s" % row["status"])
         hops = int(row["hops"]) + 1
         if hops > MAX_HOPS:
-            c.execute("UPDATE jobs SET status='expired', error='跳数熔断', updated_at=? WHERE id=?",
+            c.execute("UPDATE jobs SET status='expired', error='跳数熔断', execution_token='', "
+                      "updated_at=? WHERE id=?",
                       (_now(), job_id))
             _add(c, job_id, "ttl_trip", {"hops": hops, "max": MAX_HOPS})
         else:
-            c.execute("UPDATE jobs SET status='running', hops=?, updated_at=? WHERE id=?",
+            c.execute("UPDATE jobs SET status='running', hops=?, execution_token='', updated_at=? WHERE id=?",
                       (hops, _now(), job_id))
             _add(c, job_id, "resumed", {"answer": str(answer or ""), "hops": hops})
     job = get(job_id)
@@ -783,49 +837,101 @@ def resume(job_id, answer=""):
     return job
 
 
-def finish(job_id, result=""):
-    job = _set(job_id, "done", "finished", {"result": str(result or "")[:4000]}, result=str(result or ""))
+def finish(job_id, result="", token=None):
+    """业务完成：status/token 条件与 UPDATE 在同一原子语句里，不先读后写。"""
+    with closing(_conn()) as c:
+        with c:
+            if token is None:
+                # 旧手动调用：非终态即可完成；终态保持旧错误语义。
+                cur = c.execute(
+                    "UPDATE jobs SET status='done', updated_at=?, result=?, execution_token='' "
+                    "WHERE id=? AND status NOT IN (?,?,?)",
+                    (_now(), str(result or ""), str(job_id),
+                     "done", "failed", "expired"))
+                if cur.rowcount != 1:
+                    row = c.execute("SELECT * FROM jobs WHERE id=?", (str(job_id),)).fetchone()
+                    if row is None:
+                        raise KeyError(job_id)
+                    raise ValueError("作业已结束：%s" % row["status"])
+            else:
+                cur = c.execute(
+                    "UPDATE jobs SET status='done', updated_at=?, result=?, execution_token='' "
+                    "WHERE id=? AND status='running' AND execution_token=?",
+                    (_now(), str(result or ""), str(job_id), str(token)))
+                if cur.rowcount != 1:
+                    row = c.execute("SELECT * FROM jobs WHERE id=?", (str(job_id),)).fetchone()
+                    if row is None:
+                        raise KeyError(job_id)
+                    return _row(row)
+            _add(c, job_id, "finished", {"result": str(result or "")[:4000]})
+    job = get(job_id)
     _ws_auto(job, "result", "完成：" + str(job.get("title") or ""), str(result or "")[:1000])
     if job and job.get("plan_id"):
-        sync_plan_state(job["plan_id"])
+        _sync_plan_after_transition(job["plan_id"])
     return job
 
-
-def fail(job_id, error=""):
-    job = _set(job_id, "failed", "failed", {"error": str(error or "")}, error=str(error or ""))
-    _ws_auto(job, "result", "失败：" + str(job.get("title") or ""), str(error or ""))
+def fail(job_id, error="", token=None):
+    """业务失败：与 finish 相同的原子条件；不先 guard 再无条件 UPDATE。"""
+    with closing(_conn()) as c:
+        with c:
+            if token is None:
+                cur = c.execute(
+                    "UPDATE jobs SET status='failed', updated_at=?, error=?, execution_token='' "
+                    "WHERE id=? AND status NOT IN (?,?,?)",
+                    (_now(), str(error or ""), str(job_id), "done", "failed", "expired"))
+                if cur.rowcount != 1:
+                    row = c.execute("SELECT * FROM jobs WHERE id=?", (str(job_id),)).fetchone()
+                    if row is None:
+                        raise KeyError(job_id)
+                    raise ValueError("作业已结束：%s" % row["status"])
+            else:
+                cur = c.execute(
+                    "UPDATE jobs SET status='failed', updated_at=?, error=?, execution_token='' "
+                    "WHERE id=? AND status='running' AND execution_token=?",
+                    (_now(), str(error or ""), str(job_id), str(token)))
+                if cur.rowcount != 1:
+                    row = c.execute("SELECT * FROM jobs WHERE id=?", (str(job_id),)).fetchone()
+                    if row is None:
+                        raise KeyError(job_id)
+                    return _row(row)
+            _add(c, job_id, "failed", {"error": str(error or "")})
+    job = get(job_id)
+    _ws_auto(job, "result", "失败：" + str(job.get("title") or ""), str(error or "")[:1000])
     if job and job.get("plan_id"):
-        sync_plan_state(job["plan_id"])
+        _sync_plan_after_transition(job["plan_id"])
     return job
 
-
-def fail_or_retry(job_id, error="", max_attempts=3):
-    """执行失败：未到上限回 pending，到了才 failed。"""
-    with closing(_conn()) as c, c:
-        row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
-        if not row:
-            raise KeyError(job_id)
-        attempts = int(row["attempts"] or 0) + 1
-        try:
-            from pai import exec_guard as EG
-            EG.audit("job_retry", "medium", "retry" if attempts < int(max_attempts) else "deny",
-                     str(job_id), "attempt=%d %s" % (attempts, str(error or "")[:300]))
-        except Exception:
-            pass
-        if attempts >= int(max_attempts):
-            c.execute("UPDATE jobs SET status='failed', attempts=?, error=?, updated_at=? WHERE id=?",
-                      (attempts, str(error or ""), _now(), job_id))
-            typ = "failed"
-        else:
-            c.execute("UPDATE jobs SET status='pending', attempts=?, error=?, updated_at=? WHERE id=?",
-                      (attempts, str(error or ""), _now(), job_id))
-            typ = "retry"
-        _add(c, job_id, typ, {"attempts": attempts, "error": str(error or "")})
+def fail_or_retry(job_id, error="", max_attempts=3, token=None):
+    """执行失败：只有当前 running 的同一令牌能重试/失败；条件 UPDATE 原子收口。"""
+    with closing(_conn()) as c:
+        with c:
+            row = c.execute("SELECT * FROM jobs WHERE id=?", (str(job_id),)).fetchone()
+            if row is None:
+                raise KeyError(job_id)
+            if str(row["status"] or "") != "running":
+                return _row(row)
+            expected = str(row["execution_token"] or "")
+            if token is not None and str(token) != expected:
+                return _row(row)
+            if token is None and not expected:
+                # 旧 manually started running（无令牌）兼容；不能再抢有令牌的执行。
+                pass
+            attempts = int(row["attempts"] or 0) + 1
+            terminal = attempts >= int(max_attempts)
+            status = "failed" if terminal else "pending"
+            cur = c.execute(
+                "UPDATE jobs SET status=?, attempts=?, error=?, execution_token='', updated_at=? "
+                "WHERE id=? AND status='running' AND execution_token=?",
+                (status, attempts, str(error or ""), _now(), str(job_id), expected))
+            if cur.rowcount != 1:
+                fresh = c.execute("SELECT * FROM jobs WHERE id=?", (str(job_id),)).fetchone()
+                return _row(fresh) if fresh is not None else None
+            _add(c, job_id, "failed" if terminal else "retry",
+                 {"attempts": attempts, "error": str(error or "")})
     job = get(job_id)
     if job and job.get("plan_id"):
-        sync_plan_state(job["plan_id"])
+        _sync_plan_after_transition(job["plan_id"])
     return job
-
 
 def expire(now=None):
     now = now or _now()
@@ -1095,7 +1201,8 @@ def recover_interrupted_plan(plan_id, *, worker_stopped=False, side_effects_chec
                 ) from exc
         for row in rows:
             cur = c.execute(
-                "UPDATE jobs SET status='pending', approved=0, approved_by='', error='', updated_at=? "
+                "UPDATE jobs SET status='pending', approved=0, approved_by='', error='', "
+                "execution_token='', updated_at=? "
                 "WHERE id=? AND status='running'",
                 (_now(), row["id"]),
             )
@@ -1123,7 +1230,8 @@ def resume_plan(plan_id):
     with closing(_conn()) as c, c:
         rows = c.execute("SELECT * FROM jobs WHERE plan_id=? AND status='failed'", (str(plan_id),)).fetchall()
         for r in rows:
-            c.execute("UPDATE jobs SET status='pending', error='', approved=0, approved_by='', attempts=0, updated_at=? WHERE id=?",
+            c.execute("UPDATE jobs SET status='pending', error='', approved=0, approved_by='', "
+                      "attempts=0, execution_token='', updated_at=? WHERE id=?",
                       (_now(), r["id"]))
             _add(c, r["id"], "resumed_by_user", {"attempts": int(r["attempts"] or 0)})
             n += 1

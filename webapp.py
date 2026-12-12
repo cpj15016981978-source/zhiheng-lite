@@ -132,6 +132,8 @@ from pai import exec_guard as EG
 from pai import job_health as JH
 from pai import unified as UNI
 from pai import memory_layers as ML
+from pai import session_context as SESS
+from pai import generation_diag as GD
 from pai import backup_task as BT
 from pai import roi as ROI
 from pai import ws_backfill as WB
@@ -148,8 +150,242 @@ def _chat_concurrency():
 
 
 _GEN_LOCK = threading.BoundedSemaphore(_chat_concurrency())
+_SESSION_EPHEMERAL = {}
+_SESSION_EPHEMERAL_SEQ = {}
+_SESSION_EPHEMERAL_EPOCH = {}
+_SESSION_EPHEMERAL_LOCK = threading.Lock()
+_SESSION_RW = {}
+_SESSION_RW_LOCK = threading.Lock()
+
+
+class _SessionRW:
+    """同 session 的普通 /api/chat 写锁 vs 回退/追问读锁；回退之间仍并行。"""
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.readers = 0
+        self.writer = False
+        self.waiters = 0
+        self.pins = 0
+
+    def pin(self):
+        with self.cond:
+            self.pins += 1
+
+    def unpin(self):
+        with self.cond:
+            self.pins = max(0, self.pins - 1)
+            self.cond.notify_all()
+
+    def idle(self):
+        with self.cond:
+            return (self.readers == 0 and not self.writer
+                    and self.waiters == 0 and self.pins == 0)
+
+    def read_acquire(self):
+        with self.cond:
+            while self.writer:
+                self.waiters += 1
+                try:
+                    self.cond.wait()
+                finally:
+                    self.waiters -= 1
+            self.readers += 1
+
+    def read_release(self):
+        with self.cond:
+            self.readers -= 1
+            if self.readers == 0:
+                self.cond.notify_all()
+
+    def write_acquire(self):
+        with self.cond:
+            while self.writer or self.readers:
+                self.waiters += 1
+                try:
+                    self.cond.wait()
+                finally:
+                    self.waiters -= 1
+            self.writer = True
+
+    def write_release(self):
+        with self.cond:
+            self.writer = False
+            self.cond.notify_all()
+
+
+def _session_rw(profile, session_id):
+    prof, sid = _normalize_short_boundary(profile, session_id)
+    if prof is None:
+        return None
+    key = (prof, sid)
+    with _SESSION_RW_LOCK:
+        lock = _SESSION_RW.get(key)
+        if lock is None:
+            lock = _SESSION_RW[key] = _SessionRW()
+        lock.pin()
+        while len(_SESSION_RW) > SHORT_MAX_SESSIONS:
+            victim = next((k for k in _SESSION_RW
+                           if k != key and _SESSION_RW[k].idle()), None)
+            if victim is None:
+                # 全忙时不能为了上限替换/丢弃在用锁；允许短期超出，
+                # 等有空闲条目后下一次查找再回收。
+                break
+            _SESSION_RW.pop(victim, None)
+        return lock
+
+SHORT_MAX_PER_SESSION = 20
+SHORT_MAX_SESSIONS = 32
+SHORT_MAX_TOTAL_CHARS = 20000
 LOOPBACK = "127.0.0.1"
+
+
+def _normalize_short_boundary(profile, session_id):
+    """短期缓存边界：profile 与规范化 session 必须同时有效，否则不读不写。"""
+    if profile is None or session_id is None:
+        return None, None
+    try:
+        prof = PF.normalize(profile)
+    except Exception:
+        prof = None
+    sid = SESS.normalize_session_id(session_id)
+    if prof is None or sid is None:
+        return None, None
+    return prof, sid
+
+
+def _short_rows_chars(rows):
+    return sum(len(str(x.get("content") or "")) for x in rows or [])
+
+
+def _session_extra_turns(profile, session_id):
+    prof, sid = _normalize_short_boundary(profile, session_id)
+    if prof is None:
+        return []
+    with _SESSION_EPHEMERAL_LOCK:
+        return list(_SESSION_EPHEMERAL.get((prof, sid), []))
+
+
+def _short_anchor(prof, sid):
+    try:
+        mem_obj = globals().get("mem")
+        if mem_obj is not None:
+            row = mem_obj.conn.execute(
+                "SELECT COALESCE(MAX(id),0) FROM episodes WHERE session_id=?",
+                (sid,)).fetchone()
+            return int(row[0] or 0) if row else 0
+    except Exception:
+        pass
+    return 0
+
+
+def _reserve_short_turn(payload, profile=None):
+    """请求被接收时定序：返回 (profile, session, seq, anchor) 的轮次身份。"""
+    if profile is None:
+        return None
+    sid = SESS.payload_session_id(payload)
+    prof, sid = _normalize_short_boundary(profile, sid)
+    if prof is None:
+        return None
+    key = (prof, sid)
+    with _SESSION_EPHEMERAL_LOCK:
+        seq = int(_SESSION_EPHEMERAL_SEQ.get(key, 0)) + 1
+        _SESSION_EPHEMERAL_SEQ[key] = seq
+        epoch = _SESSION_EPHEMERAL_EPOCH.get(key)
+        if epoch is None:
+            epoch = uuid.uuid4().hex
+            _SESSION_EPHEMERAL_EPOCH[key] = epoch
+        # 元数据表也有上限：只保留最近 32 个会话的 seq/epoch/缓存。
+        while len(_SESSION_EPHEMERAL_EPOCH) > SHORT_MAX_SESSIONS:
+            old = next((k for k in _SESSION_EPHEMERAL_EPOCH if k != key), None)
+            if old is None:
+                break
+            _SESSION_EPHEMERAL_EPOCH.pop(old, None)
+            _SESSION_EPHEMERAL_SEQ.pop(old, None)
+            _SESSION_EPHEMERAL.pop(old, None)
+        anchor = _short_anchor(prof, sid)
+    return {"profile": prof, "sid": sid, "seq": seq, "anchor": anchor,
+            "gen": epoch}
+
+
+def _record_ephemeral_turn(payload, text, response, profile=None, reservation=None):
+    """remember:false 短期连续性：只在本进程 (profile, session) 下留两轮，不写库。
+
+    顺序在请求接收时由 reservation 固定；回包只补内容，不重新定序。
+    """
+    if profile is None:
+        return
+    sid = SESS.payload_session_id(payload)
+    prof, sid = _normalize_short_boundary(profile, sid)
+    response = str(response or "")
+    if prof is None or not response:
+        return
+    if reservation is None:
+        reservation = _reserve_short_turn(payload, profile)
+    if reservation is None:
+        return
+    key = (prof, sid)
+    seq = int(reservation.get("seq") or 0)
+    anchor = int(reservation.get("anchor") or 0)
+    with _SESSION_EPHEMERAL_LOCK:
+        # 会话已被淘汰/换代：迟到回包不得写进新一轮。
+        if str(reservation.get("gen") or "") != str(_SESSION_EPHEMERAL_EPOCH.get(key, "")):
+            return
+        rows = _SESSION_EPHEMERAL.pop(key, [])
+        rows.extend([{"role": "user", "content": str(text or ""),
+                      "anchor": anchor, "seq": seq},
+                     {"role": "ai", "content": response,
+                      "anchor": anchor, "seq": seq}])
+        # 先按请求序（同 seq 保持 user/ai）归并，再裁最旧完整轮次；
+        # 不能按回包完成 append 顺序裁，否则先发后完会错丢第二轮。
+        rows.sort(key=lambda r: (int(r.get("anchor") or 0),
+                                 int(r.get("seq") or 0),
+                                 0 if r.get("role") == "user" else 1))
+        del rows[:-SHORT_MAX_PER_SESSION]
+        _SESSION_EPHEMERAL[key] = rows
+        # FIFO 淘汰最旧会话，硬上限：会话数/总字符数；只有一个会话时裁最旧轮次。
+        while len(_SESSION_EPHEMERAL) > SHORT_MAX_SESSIONS:
+            old = next(iter(_SESSION_EPHEMERAL))
+            _SESSION_EPHEMERAL.pop(old)
+            _SESSION_EPHEMERAL_SEQ.pop(old, None)
+            _SESSION_EPHEMERAL_EPOCH.pop(old, None)
+        while _SESSION_EPHEMERAL:
+            total = sum(_short_rows_chars(v) for v in _SESSION_EPHEMERAL.values())
+            if total <= SHORT_MAX_TOTAL_CHARS:
+                break
+            if len(_SESSION_EPHEMERAL) > 1:
+                old = next(iter(_SESSION_EPHEMERAL))
+                _SESSION_EPHEMERAL.pop(old)
+                _SESSION_EPHEMERAL_SEQ.pop(old, None)
+                _SESSION_EPHEMERAL_EPOCH.pop(old, None)
+                continue
+            oldest = next(iter(_SESSION_EPHEMERAL))
+            rows = _SESSION_EPHEMERAL[oldest]
+            while rows and _short_rows_chars(rows) > SHORT_MAX_TOTAL_CHARS:
+                rows.pop(0)
+            break
 DEFAULT_PORT = 8753
+
+
+def _session_ctx_args(payload):
+    """三条生成路径共用的会话上下文参数（core batch item2，唯一住址）。
+
+    SSE 主回答（/api/events）、非流式回退（/api/chat, remember=false）、
+    生成中追问（同 /api/chat）都从这里拿同一份参数，避免各写各的：
+      · session_id：只认请求体里的明确字段；没给=None（不猜、不跨会话）。
+      · context_profile：当前 profile（profile 隔离靠库选择，这里只做边界登记）。
+      · context_budget：显式预算（条数/字数），默认值住 pai/session_context.py。
+    长期记忆开关仍由各路径既有的 ephemeral/remember 语义决定，这里不碰。
+    """
+    payload = payload if isinstance(payload, dict) else {}
+    try:
+        profile = PF.current()
+    except Exception:  # noqa: BLE001 profile 环境变量非法 = 没有可信边界
+        profile = None
+    return {"session_id": SESS.payload_session_id(payload),
+            "context_profile": profile,
+            "context_budget": dict(SESS.DEFAULT_BUDGET),
+            "extra_turns": _session_extra_turns(profile, SESS.payload_session_id(payload))}
+
 
 def _agentd_call(path, payload):
     if not AGENTD_TOKEN:
@@ -578,6 +814,17 @@ def _approval_ok(payload, kind):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def handle_one_request(self):
+        """每个 HTTP 请求线程结束前释放隐式/活动 Memory 租约，避免池泄漏。"""
+        try:
+            super().handle_one_request()
+        finally:
+            try:
+                if mem is not None:
+                    mem.release_thread()
+            except Exception:
+                pass
+
     try:
         _vp = Path(__file__).resolve().parent / "version.json"
         if not _vp.is_file():
@@ -1018,8 +1265,11 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/desktop/windows":
             self._send(200, DC.windows())
         elif self.path == "/api/continuity":
-            self._send(200, {"threads": CT.all_threads(PF.current()),
-                             "due": CT.due(PF.current())})
+            # 同一份列表既喂 threads 也喂 due：continuity.json 一次请求只读一次，
+            # 响应字节与旧写法（due 自己再读一遍）完全一致。
+            threads = CT.all_threads(PF.current())
+            self._send(200, {"threads": threads,
+                             "due": CT.due(PF.current(), threads=threads)})
         elif self.path == "/api/proactive":
             self._send(200, {"proposals": PA.proposals(PF.current()),
                              "ledger": PA.ledger(30)})
@@ -1241,7 +1491,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(raw.encode("utf-8"))
             self.wfile.flush()
 
-    def _sse_chat(self, text, model=None):
+    def _sse_chat(self, text, model=None, payload=None):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -1265,6 +1515,8 @@ class Handler(BaseHTTPRequestHandler):
             self._sse("delta", {"text": MT.answer()})
             self._sse("done", {"trace": {"meta": "capability"}})
             return
+        gid = GD.new_id()
+        GD.start(gid, "sse", model or "")
         self._sse_lock = threading.Lock()
         busy_stop = None
         ping_stop = None
@@ -1284,14 +1536,20 @@ class Handler(BaseHTTPRequestHandler):
             if OFF.enabled() or (os.environ.get("PAI_MODEL_PROVIDER") or "").lower() == "ollama":
                 self._sse("status", {"text": "本地模型准备中；冷启动可能 30–90 秒，之后会快很多"})
             chunks = []
+            first_token = [False]
             def emit(delta):
                 if delta:
+                    if not first_token[0]:
+                        first_token[0] = True
+                        GD.mark(gid, "first_token")
                     chunks.append(delta)
                     self._sse("delta", {"text": delta})
             def emit_reasoning(delta):
                 if delta:
                     self._sse("reasoning", {"text": delta})
+            GD.mark(gid, "slot_wait")
             with _GEN_LOCK:
+                GD.mark(gid, "slot_acquired")
                 extra = "\n\n".join(x for x in [
                     CR.prompt_block() if CR.enabled() else "",
                     _jarvis_rule(), _emotion_rule(text),
@@ -1299,7 +1557,9 @@ class Handler(BaseHTTPRequestHandler):
                     _relationship_rule(), _skill_rule(text)] if x)
                 out = orch.handle(text, channel="web", on_delta=emit,
                                   extra_rule=extra or None,
-                                  model=model or None, on_reasoning=emit_reasoning)
+                                  model=model or None, on_reasoning=emit_reasoning,
+                                  on_stage=lambda stage: GD.mark(gid, stage),
+                                  **_session_ctx_args(payload))
             if not chunks:
                 self._sse("delta", {"text": out.get("response") or ""})
             saved = UNI.save_code_blocks(out.get("response") or "")
@@ -1310,11 +1570,14 @@ class Handler(BaseHTTPRequestHandler):
             CT.auto_from_chat(text, out.get("response") or "", PF.current())
             MC.extract(text)
             SC.auto_semantic(text, out.get("response") or "", PF.current())
+            GD.mark(gid, "done")
             self._sse("done", {"trace": out.get("trace") or {}})
         except Exception as e:
+            GD.mark(gid, "error", error_type=type(e).__name__)
             self._sse("error", {"error": type(e).__name__,
                                 "detail": str(e)[:300]})
         finally:
+            GD.finish(gid)
             if ping_stop is not None:
                 ping_stop.set()
             if busy_stop is not None:
@@ -1469,7 +1732,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not text:
                     self._send(400, {"error": "没内容"})
                     return
-                self._sse_chat(text[:4000], model=payload.get("model") or None)
+                self._sse_chat(text[:4000], model=payload.get("model") or None,
+                               payload=payload)
                 return
             if self.path == "/api/collaborator/task":
                 try:
@@ -2244,15 +2508,49 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(200, blocked)
                     return
                 ephemeral = bool(payload.get("ephemeral")) or payload.get("remember") is False
+                short_reservation = (_reserve_short_turn(payload, PF.current())
+                                     if ephemeral else None)
                 model = str(payload.get("model") or "").strip() or None
                 extra = "\n\n".join(x for x in [
                     CR.prompt_block() if CR.enabled() else "",
                     _jarvis_rule(), _emotion_rule(text),
                     _memory_rule(text), _persona_rule(),
                     _relationship_rule(), _skill_rule(text)] if x)
-                with _GEN_LOCK:
-                    out = orch.handle(text, channel="web", extra_rule=extra or None,
-                                      ephemeral=ephemeral, model=model)
+                gid = GD.new_id()
+                GD.start(gid, "chat", model or "")
+                GD.mark(gid, "slot_wait")
+                rw = _session_rw(PF.current(), SESS.payload_session_id(payload))
+                acquired = False
+                try:
+                    if rw is not None:
+                        if ephemeral:
+                            rw.read_acquire()
+                        else:
+                            rw.write_acquire()
+                        acquired = True
+                    with _GEN_LOCK:
+                        GD.mark(gid, "slot_acquired")
+                        if short_reservation is not None:
+                            short_reservation["anchor"] = _short_anchor(
+                                short_reservation["profile"], short_reservation["sid"])
+                        out = orch.handle(text, channel="web", extra_rule=extra or None,
+                                          ephemeral=ephemeral, model=model,
+                                          on_stage=lambda stage: GD.mark(gid, stage),
+                                          **_session_ctx_args(payload))
+                finally:
+                    if rw is not None:
+                        if acquired:
+                            if ephemeral:
+                                rw.read_release()
+                            else:
+                                rw.write_release()
+                        rw.unpin()
+                GD.mark(gid, "first_token", mode="nonstream")
+                GD.finish(gid)
+                if ephemeral:
+                    _record_ephemeral_turn(payload, text, out.get("response"),
+                                           profile=PF.current(),
+                                           reservation=short_reservation)
                 saved = UNI.save_code_blocks(out.get("response") or "")
                 if saved:
                     out.setdefault("trace", {})["code_saved"] = saved
@@ -2270,6 +2568,9 @@ class Handler(BaseHTTPRequestHandler):
                 if M14.speaking_enabled():
                     M14.speak(out["response"])
                 self._send(200, {"response": out["response"], "trace": out["trace"]})
+                # 响应已发出，必须收口：否则会继续往下走到文件末尾的 404 分支，
+                # 对同一个连接再写一次错误响应（客户端已读走第一个响应后即断开）。
+                return
             if self.path == "/api/jobs/worker/dry-run":
                 try:
                     self._send(200, JW.run_once(dry_run=True))
