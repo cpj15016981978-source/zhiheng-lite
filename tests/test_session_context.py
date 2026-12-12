@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -478,6 +479,58 @@ class ExtraTurnsTest(_Base):
                              "新建 Memory 不得在初始化时多开连接")
         finally:
             m.close()
+
+    def test_close_race_after_connect_before_registration_explicit(self):
+        import pai.memory as MEM
+        entered = threading.Event(); resume = threading.Event()
+        orig = MEM.sqlite3.connect
+        def slow_connect(*a, **k):
+            c = orig(*a, **k)
+            entered.set()
+            if not resume.wait(10):
+                raise TimeoutError("race not resumed")
+            return c
+        errors = []
+        def worker():
+            try:
+                lease = self.mem.lease()
+                lease.__enter__(); lease.conn.execute("SELECT 1").fetchone(); lease.release()
+            except Exception as exc:
+                errors.append((type(exc).__name__, str(exc)))
+        with mock.patch.object(MEM.sqlite3, "connect", side_effect=slow_connect):
+            t = threading.Thread(target=worker, daemon=True); t.start()
+            self.assertTrue(entered.wait(8))
+            self.mem.close()
+            resume.set(); t.join(10)
+        self.assertFalse(t.is_alive())
+        self.assertTrue(errors, "close 先发生必须拒绝这条未交付租约")
+        self.assertEqual(self.mem.active_connections, 0,
+                         "未交付连接和名额只能归还一次")
+
+    def test_close_race_after_connect_before_registration_implicit(self):
+        import pai.memory as MEM
+        entered = threading.Event(); resume = threading.Event()
+        orig = MEM.sqlite3.connect
+        def slow_connect(*a, **k):
+            c = orig(*a, **k)
+            entered.set()
+            if not resume.wait(10):
+                raise TimeoutError("race not resumed")
+            return c
+        errors = []
+        def worker():
+            try:
+                self.mem.conn.execute("SELECT 1").fetchone()
+            except Exception as exc:
+                errors.append((type(exc).__name__, str(exc)))
+        with mock.patch.object(MEM.sqlite3, "connect", side_effect=slow_connect):
+            t = threading.Thread(target=worker, daemon=True); t.start()
+            self.assertTrue(entered.wait(8))
+            self.mem.close()
+            resume.set(); t.join(10)
+        self.assertFalse(t.is_alive())
+        self.assertTrue(errors, "隐式 conn 在 close 先发生时必须拒绝未交付连接")
+        self.assertEqual(self.mem.active_connections, 0)
 
 
 if __name__ == "__main__":

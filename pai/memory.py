@@ -299,6 +299,7 @@ class _MemoryLease:
         self.depth = 0
         self._released = False
         if root is None:
+            mem._claim_conn(conn)
             mem._register_lease(self)
 
     def __enter__(self):
@@ -343,7 +344,9 @@ class Memory:
         self._conn_slots = threading.BoundedSemaphore(self.MAX_CONNS)
         self._closed = False
         self._active_leases = set()
+        self._pending_conns = set()
         first = self._open_conn(init_schema=True)
+        self._claim_conn(first)
         self._local.conn = first
 
     def _open_conn(self, init_schema=False):
@@ -363,7 +366,13 @@ class Memory:
                     conn.executescript(_SCHEMA.read_text(encoding="utf-8"))
                     self._ensure_outbox_schema(conn)
             with self._conns_lock:
+                # close 与“登记/交付”在同一个锁边界内定序：
+                # close 先发生 -> 拒收这条未交付连接并只归还一次名额；
+                # 登记先发生 -> close 不提前关闭它，由持有线程收尾。
+                if self._closed:
+                    raise sqlite3.ProgrammingError("Memory is closed")
                 self._conns.add(conn)
+                self._pending_conns.add(conn)
             return conn
         except Exception:
             if conn is not None:
@@ -374,8 +383,13 @@ class Memory:
             self._conn_slots.release()
             raise
 
+    def _claim_conn(self, conn):
+        with self._conns_lock:
+            self._pending_conns.discard(conn)
+
     def _register_lease(self, lease):
         with self._conns_lock:
+            self._pending_conns.discard(lease.conn)
             self._active_leases.add(lease)
 
     def _unregister_lease(self, lease):
@@ -387,6 +401,7 @@ class Memory:
             if conn not in self._conns:
                 return
             self._conns.discard(conn)
+            self._pending_conns.discard(conn)
         try:
             conn.close()
         finally:
@@ -429,6 +444,7 @@ class Memory:
         conn = getattr(self._local, "conn", None)
         if conn is None:
             conn = self._open_conn()
+            self._claim_conn(conn)
             self._local.conn = conn
         return conn
 
@@ -1206,7 +1222,9 @@ class Memory:
         self._local.conn = None
         with self._conns_lock:
             active_conns = {lease.conn for lease in self._active_leases}
-            idle_conns = [c for c in self._conns if c not in active_conns]
+            pending = set(self._pending_conns)
+            idle_conns = [c for c in self._conns
+                          if c not in active_conns and c not in pending]
         for conn in idle_conns:
             self._close_owned_conn(conn)
 
