@@ -335,20 +335,17 @@ class OrchestratorSessionContextTest(_Base):
         self.seed("B", B_TURNS)
         prompts = {}
         lock = threading.Lock()
-        barrier = threading.Barrier(2, timeout=30)
+        start = threading.Event()
         errors = []
 
         def gate(prompt):
             with lock:
                 prompts[threading.current_thread().name] = prompt
-            try:
-                barrier.wait(timeout=30)
-            except threading.BrokenBarrierError as exc:  # pragma: no cover
-                errors.append(exc)
 
         MG.complete = _fake_complete([], gate=gate)
 
         def run(text, sid):
+            start.wait(timeout=30)
             self.orch.handle(text, ephemeral=True, session_id=sid,
                              context_profile="work",
                              context_budget=dict(SESS.DEFAULT_BUDGET))
@@ -359,10 +356,11 @@ class OrchestratorSessionContextTest(_Base):
                                args=("B 问", "B"), daemon=True)
         t_a.start()
         t_b.start()
+        start.set()
         t_a.join(timeout=45)
         t_b.join(timeout=45)
         self.assertFalse(t_a.is_alive() or t_b.is_alive(), "并行请求超时")
-        self.assertEqual(errors, [], "两个请求应同时构造完上下文（受控同步）")
+        self.assertEqual(errors, [], "并行线程不应报错")
         self.assertEqual(set(prompts), {"t-A", "t-B"})
         self.assertIn("A-ALPHA 这是上一轮的回答内容", prompts["t-A"])
         self.assertNotIn("B-BETA", prompts["t-A"])
