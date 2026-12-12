@@ -427,6 +427,58 @@ class ExtraTurnsTest(_Base):
         self.assertEqual(self.mem.get_notebook("E"), {},
                          "remember:false 不得写 notebook")
 
+    def test_nested_lease_inner_exit_keeps_outer_usable(self):
+        with self.mem.lease() as outer:
+            outer.conn.execute("SELECT 1").fetchone()
+            with self.mem.lease() as inner:
+                inner.conn.execute("SELECT 1").fetchone()
+            # inner 退出不得关闭 outer 的连接
+            outer.conn.execute("SELECT 1").fetchone()
+            with self.assertRaises(RuntimeError):
+                with self.mem.lease() as inner_error:
+                    inner_error.conn.execute("SELECT 1").fetchone()
+                    raise RuntimeError("inner boom")
+        self.mem.release_thread()
+
+    def test_close_during_active_lease_releases_exactly_once(self):
+        ready = threading.Event(); release = threading.Event()
+        errors = []
+
+        def holder():
+            lease = self.mem.lease()
+            lease.__enter__()
+            try:
+                lease.conn.execute("SELECT 1").fetchone()
+                ready.set()
+                release.wait(10)
+            finally:
+                try:
+                    lease.release()
+                except Exception as exc:
+                    errors.append(repr(exc))
+
+        t = threading.Thread(target=holder, daemon=True)
+        t.start()
+        self.assertTrue(ready.wait(8))
+        self.mem.close()
+        # close 后新租约必须拒绝
+        with self.assertRaises(Exception):
+            self.mem.lease().__enter__()
+        release.set(); t.join(10)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(errors, [])
+        self.mem.close()  # 可重复调用
+
+    def test_initialization_uses_one_connection(self):
+        import tempfile as _tf
+        path = os.path.join(_tf.mkdtemp(), "one.db")
+        m = Memory(path)
+        try:
+            self.assertEqual(m.active_connections, 1,
+                             "新建 Memory 不得在初始化时多开连接")
+        finally:
+            m.close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

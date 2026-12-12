@@ -291,15 +291,20 @@ def _outbox_columns(conn):
 
 
 class _MemoryLease:
-    """一次显式租约：连接只属于当前执行上下文，退出即关闭归还。"""
-    def __init__(self, mem, conn):
+    """一次显式租约；嵌套退出只减深度，最外层才关闭并归还名额。"""
+    def __init__(self, mem, conn, root=None):
         self.mem = mem
         self.conn = conn
+        self.root = root or self
+        self.depth = 0
         self._released = False
+        if root is None:
+            mem._register_lease(self)
 
     def __enter__(self):
-        if getattr(self.mem._local, "lease", None) is None:
+        if self.root is self:
             self.mem._local.lease = self
+        self.depth += 1
         return self
 
     def __exit__(self, exc_type, exc, tb):
@@ -310,8 +315,15 @@ class _MemoryLease:
         if self._released:
             return
         self._released = True
+        if self.root is not self:
+            self.root.depth = max(0, self.root.depth - 1)
+            return
+        self.root.depth = max(0, self.root.depth - 1)
+        if self.root.depth > 0:
+            return
         if getattr(self.mem._local, "lease", None) is self:
             self.mem._local.lease = None
+        self.mem._unregister_lease(self)
         self.mem._close_owned_conn(self.conn)
 
 
@@ -330,7 +342,7 @@ class Memory:
         self._schema_lock = threading.Lock()
         self._conn_slots = threading.BoundedSemaphore(self.MAX_CONNS)
         self._closed = False
-        self._schema_lock = threading.Lock()
+        self._active_leases = set()
         first = self._open_conn(init_schema=True)
         self._local.conn = first
 
@@ -339,9 +351,12 @@ class Memory:
             raise sqlite3.ProgrammingError("Memory is closed")
         if not self._conn_slots.acquire(timeout=5.0):
             raise sqlite3.OperationalError("database is locked")
+        if self._closed:
+            self._conn_slots.release()
+            raise sqlite3.ProgrammingError("Memory is closed")
         conn = None
         try:
-            conn = sqlite3.connect(self.db_path, timeout=5.0)
+            conn = sqlite3.connect(self.db_path, timeout=5.0, check_same_thread=False)
             conn.row_factory = sqlite3.Row
             if init_schema:
                 with self._schema_lock:
@@ -359,8 +374,18 @@ class Memory:
             self._conn_slots.release()
             raise
 
+    def _register_lease(self, lease):
+        with self._conns_lock:
+            self._active_leases.add(lease)
+
+    def _unregister_lease(self, lease):
+        with self._conns_lock:
+            self._active_leases.discard(lease)
+
     def _close_owned_conn(self, conn):
         with self._conns_lock:
+            if conn not in self._conns:
+                return
             self._conns.discard(conn)
         try:
             conn.close()
@@ -368,18 +393,24 @@ class Memory:
             self._conn_slots.release()
 
     def lease(self):
-        """显式短租约；with 进入时绑定当前线程，退出即关闭归还。"""
+        """显式短租约；嵌套共享连接，最外层退出才关闭。"""
         active = getattr(self._local, "lease", None)
         if active is not None:
-            return active
+            return _MemoryLease(self, active.conn, root=active.root)
         return _MemoryLease(self, self._open_conn())
 
     def release_thread(self):
         """结束当前执行上下文：释放活动租约和隐式线程连接。"""
         lease = getattr(self._local, "lease", None)
         if lease is not None:
-            self._local.lease = None
-            lease.release()
+            # 活动根租约由持有者收尾；release() 只关最外层一次。
+            while lease is not None:
+                root = lease.root
+                root.release()
+                lease = getattr(self._local, "lease", None)
+                if lease is root:
+                    self._local.lease = None
+                    break
         conn = getattr(self._local, "conn", None)
         if conn is not None:
             self._local.conn = None
@@ -1170,26 +1201,14 @@ class Memory:
         return [dict(r) for r in rows]
 
     def close(self):
+        """停止新租约；空闲连接关闭，活动租约由持有线程收尾一次。"""
         self._closed = True
-        lease = getattr(self._local, "lease", None)
-        if lease is not None:
-            self._local.lease = None
-            lease.release()
         self._local.conn = None
         with self._conns_lock:
-            conns = list(self._conns)
-            self._conns.clear()
-        for conn in conns:
-            try:
-                conn.close()
-            except Exception:
-                pass
-        # 已打开的槽位统一归还；close 后不再接受新连接。
-        for _ in range(len(conns)):
-            try:
-                self._conn_slots.release()
-            except ValueError:
-                break
+            active_conns = {lease.conn for lease in self._active_leases}
+            idle_conns = [c for c in self._conns if c not in active_conns]
+        for conn in idle_conns:
+            self._close_owned_conn(conn)
 
     def _ensure_outbox_schema(self, conn=None):
         """幂等升级 outbox；并发首开允许一方赢 ALTER，另一方命中 duplicate column。"""
@@ -1197,14 +1216,14 @@ class Memory:
         cols = _outbox_columns(conn)
         if "dedupe_key" not in cols:
             try:
-                self.conn.execute(
+                conn.execute(
                     "ALTER TABLE outbox ADD COLUMN dedupe_key TEXT NOT NULL DEFAULT ''")
             except sqlite3.OperationalError as exc:
                 # 两个连接同时从“缺列”开始：输家看到 duplicate column 是成功，
                 # 不是迁移失败；其他错误仍向上抛。
                 if "duplicate column name" not in str(exc).lower():
                     raise
-        self.conn.execute(
+        conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_outbox_dedupe "
             "ON outbox(dedupe_key) WHERE dedupe_key <> ''")
-        self.conn.commit()
+        conn.commit()
