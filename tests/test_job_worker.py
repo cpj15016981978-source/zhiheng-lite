@@ -10,6 +10,7 @@ from unittest import mock
 from pai import job_runner as J
 from pai import agent_registry as AR
 from pai import job_worker as W
+from pai import roi as ROI
 
 
 class JobWorkerTest(unittest.TestCase):
@@ -21,8 +22,12 @@ class JobWorkerTest(unittest.TestCase):
         self.env.start()
         self.p2 = mock.patch.object(AR, "PATH", pathlib.Path(self.td.name) / "agents.json")
         self.p2.start()
+        # ROI 是旁路观测库：测试必须只用临时目录，不写仓库 data/roi.db。
+        self.p3 = mock.patch.object(ROI, "DB", pathlib.Path(self.td.name) / "roi.db")
+        self.p3.start()
 
     def tearDown(self):
+        self.p3.stop()
         self.env.stop()
         self.p2.stop()
         self.p.stop()
@@ -268,6 +273,118 @@ class JobWorkerTest(unittest.TestCase):
         self.assertEqual(len(J.list_file_proposals()), 1)
         self.assertFalse(first["file_proposals"][0]["deduplicated"])
         self.assertTrue(second["file_proposals"][0]["deduplicated"])
+
+    def test_metrics_write_failure_after_finish_keeps_done_job_and_plan(self):
+        """指标写失败发生在业务完成之后：不得回退作业/计划，也不得重试或报失败。"""
+        plan = J.create_plan("指标失败不回退", ["执行"])
+        job = J.create("执行", plan_id=plan["id"], step_index=0)
+        J.approve(job["id"])
+        real_add = J.add_event
+
+        def flaky_add(job_id, typ, payload=None):
+            if typ == "metrics":
+                raise RuntimeError("模拟 metrics 落库失败")
+            return real_add(job_id, typ, payload)
+
+        execute = mock.Mock(return_value={"ok": True, "action": "noop", "message": "无外部动作"})
+        with mock.patch.object(W, "_execute", execute), \
+                mock.patch.object(J, "add_event", side_effect=flaky_add):
+            out = W.run_once(dry_run=False, job_id=job["id"])
+        self.assertTrue(out["ok"], out)
+        row = J.get(job["id"])
+        self.assertEqual(row["status"], "done")
+        self.assertEqual(row["attempts"], 0)
+        self.assertEqual(execute.call_count, 1, "业务动作只执行一次")
+        self.assertEqual(J.get_plan(plan["id"])["status"], "succeeded")
+        types = [e["type"] for e in J.events(job["id"])]
+        self.assertNotIn("retry", types)
+        self.assertNotIn("failed", types)
+        self.assertNotIn("metrics", types, "模拟写失败时指标确实缺失")
+        # 已完成作业不会再被领取：动作不会因指标失败而重跑。
+        self.assertEqual(W.run_once(dry_run=False)["claimed"], 0)
+        self.assertEqual(execute.call_count, 1)
+
+    def test_plan_sync_failure_after_completion_does_not_report_failure(self):
+        """完成后的 Plan 投影失败只是派生状态滞后，不得把已完成作业报成失败。"""
+        plan = J.create_plan("计划投影失败", ["执行"])
+        job = J.create("执行", plan_id=plan["id"], step_index=0)
+        J.approve(job["id"])
+        real_sync = J.sync_plan_state
+
+        def flaky_sync(plan_id, conn=None):
+            if conn is None:  # 只有完成后的独立投影会传 conn=None
+                raise RuntimeError("模拟计划投影失败")
+            return real_sync(plan_id, conn)
+
+        with mock.patch.object(J, "sync_plan_state", side_effect=flaky_sync), \
+                mock.patch.object(W, "_execute",
+                                  return_value={"ok": True, "action": "noop"}):
+            out = W.run_once(dry_run=False, job_id=job["id"])
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(J.get(job["id"])["status"], "done")
+        self.assertEqual(J.get(job["id"])["attempts"], 0)
+        self.assertNotEqual(J.get_plan(plan["id"])["status"], "failed")
+        types = [e["type"] for e in J.events(job["id"])]
+        self.assertNotIn("retry", types)
+        self.assertNotIn("failed", types)
+
+    def test_late_failure_notification_cannot_revert_done_job(self):
+        plan = J.create_plan("迟到失败不回退", ["执行"])
+        job = J.create("执行", plan_id=plan["id"], step_index=0)
+        J.approve(job["id"])
+        captured = {}
+
+        def fake_execute(data):
+            # 只有当前执行能读到令牌；完成时令牌会被释放。
+            captured["token"] = J.get(data["id"])["execution_token"]
+            return {"ok": True, "action": "noop"}
+
+        with mock.patch.object(W, "_execute", side_effect=fake_execute):
+            out = W.run_once(dry_run=False, job_id=job["id"])
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(captured["token"], "领活必须签发执行令牌")
+        before = J.get(job["id"])
+        self.assertEqual(before["status"], "done")
+        self.assertEqual(J.get_plan(plan["id"])["status"], "succeeded")
+        for token in (None, "", captured["token"], "stale-from-old-execution"):
+            current = J.fail_or_retry(job["id"], "迟到的失败通知", token=token)
+            self.assertEqual(current["status"], "done")
+            now = J.get(job["id"])
+            self.assertEqual(now["status"], "done")
+            self.assertEqual(now["attempts"], before["attempts"])
+            self.assertEqual(now["execution_token"], before["execution_token"])
+        types = [e["type"] for e in J.events(job["id"])]
+        self.assertNotIn("retry", types)
+        self.assertEqual(types.count("failed"), 0)
+        self.assertEqual(J.get_plan(plan["id"])["status"], "succeeded")
+
+    def test_stale_worker_token_cannot_touch_current_running_execution(self):
+        job = J.create("陈旧令牌")
+        J.approve(job["id"])
+        seen = {}
+
+        def fake_execute(data):
+            seen["token"] = J.get(data["id"])["execution_token"]
+            self.assertTrue(seen["token"])
+            # 旧 worker / 旧执行用错令牌：完成与失败都只能是 no-op，不能抛错。
+            stale_finish = J.finish(data["id"], "旧执行完成", token="stale-token")
+            self.assertEqual(stale_finish["status"], "running")
+            stale_fail = J.fail_or_retry(data["id"], "旧执行失败", token="stale-token")
+            self.assertEqual(stale_fail["status"], "running")
+            self.assertEqual(J.get(data["id"])["attempts"], 0)
+            return {"ok": True, "action": "noop"}
+
+        with mock.patch.object(W, "_execute", side_effect=fake_execute):
+            out = W.run_once(dry_run=False, job_id=job["id"])
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(J.get(job["id"])["status"], "done")
+        types = [e["type"] for e in J.events(job["id"])]
+        self.assertEqual(types.count("finished"), 1, "只有当前执行的完成事件")
+        self.assertNotIn("retry", types)
+        # 做完后旧令牌仍然无效。
+        self.assertEqual(J.fail_or_retry(
+            job["id"], "旧执行又来", token=seen["token"])["status"], "done")
+
 
 if __name__ == "__main__":
     unittest.main()

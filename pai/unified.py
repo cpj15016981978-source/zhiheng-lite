@@ -13,6 +13,7 @@ import re
 import sqlite3
 import threading
 import time
+import uuid
 
 from pai import atomic as AT
 
@@ -50,6 +51,30 @@ def _conn():
         c.execute("ALTER TABLE reminders ADD COLUMN action TEXT NOT NULL DEFAULT 'reminder'")
     if "payload" not in cols:
         c.execute("ALTER TABLE reminders ADD COLUMN payload TEXT NOT NULL DEFAULT ''")
+    # core batch item3：提醒的领取/投递状态（按 提醒 id + 当天 唯一）。
+    # 只新增不存在的表，reminders 旧列与 last_run 语义原样保留，旧库直接可用。
+    c.execute("""CREATE TABLE IF NOT EXISTS reminder_runs(
+        rid INTEGER NOT NULL,
+        day TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'claimed',
+        token TEXT NOT NULL DEFAULT '',
+        owner TEXT NOT NULL DEFAULT '',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        outbox_hwm INTEGER NOT NULL DEFAULT -1,
+        outbox_id INTEGER NOT NULL DEFAULT 0,
+        channel TEXT NOT NULL DEFAULT '',
+        message TEXT NOT NULL DEFAULT '',
+        result TEXT NOT NULL DEFAULT '',
+        last_error TEXT NOT NULL DEFAULT '',
+        next_retry_at TEXT NOT NULL DEFAULT '',
+        claimed_at TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL DEFAULT '',
+        delivered_at TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY(rid, day)
+    )""")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_reminder_runs_state "
+              "ON reminder_runs(state, updated_at)")
+    c.row_factory = sqlite3.Row
     c.commit()
     return c
 
@@ -1029,52 +1054,696 @@ def due(now=None):
     return out
 
 
-def fire_due(mem=None, now=None):
-    """到点提醒：写 outbox、审计、标记已发；返回本次触发列表。"""
-    from pai import exec_guard as EG
-    fired = []
-    for rid, name, prompt, action, payload in due(now):
+# ---------------------------------------------------------------------------
+# 提醒领取 / 投递：唯一执行路径（core batch item3）
+# ---------------------------------------------------------------------------
+# 旧实现有两个后台执行器各自扫 reminders 表：
+#   1) Web 线程 -> run_reminder_loop -> fire_due：先 due() 再写 outbox，异常分支
+#      也 mark_done —— 失败被当成已发，且失败提示混进 report 通道；
+#   2) job_worker 的 APScheduler -> run_due_reminders：另一套 Orchestrator 执行，
+#      与 (1) 互不知情。
+# 两边都没有原子领取：并行轮询、领取后进程退出、投递后状态未落库，都会重复投递或丢提醒。
+#
+# 现在统一为一次带令牌的状态迁移，两个入口都只调 run_due_once()：
+#   claimed  --原子领取（同一 提醒id+当天 唯一）-->
+#   delivering --先把投递内容/报表收据/outbox 水位落库-->
+#   delivered --同事务写 reminders.last_run（旧读者兼容）-->
+# 投递抛错的明确「没投出去」记 failed（退避后可重试），无法确认是否投出去的记
+# uncertain（不自动重试，必须显式对账 reconcile_reminder）。旧 reminders 列、action/
+# payload 默认值、last_run=当天即视为已发，全部原样保留，旧库打开即可用。
+REMINDER_CHANNEL_REMINDER = "reminder"
+REMINDER_CHANNEL_REPORT = "report"
+RUN_CLAIMED = "claimed"
+RUN_DELIVERING = "delivering"
+RUN_DELIVERED = "delivered"
+RUN_FAILED = "failed"
+RUN_UNCERTAIN = "uncertain"
+
+CLAIM_LEASE_SECONDS = 900   # 单次领取租约；超时才认为执行器已死，允许接管
+RETRY_BASE_SECONDS = 60     # 失败重试退避基数（首次失败下一轮即重试）
+RETRY_MAX_SECONDS = 900
+_LOOP_ACTIVE = 0            # 本进程内正在跑的 run_reminder_loop 数量（cron 兜底判断用）
+
+
+def reminder_loop_active():
+    return _LOOP_ACTIVE > 0
+
+
+def _now_local(now=None):
+    """把固定时钟/字符串时钟统一成本地 naive datetime，测试可完全确定。"""
+    if now is None:
+        return datetime.datetime.now()
+    if isinstance(now, datetime.datetime):
+        if now.tzinfo is not None:
+            return now.astimezone().replace(tzinfo=None)
+        return now
+    if isinstance(now, str):
+        raw = now.strip().replace("T", " ")
+        for fmt, size in (("%Y-%m-%d %H:%M:%S", 19), ("%Y-%m-%d %H:%M", 16)):
+            try:
+                return datetime.datetime.strptime(raw[:size], fmt)
+            except ValueError:
+                pass
+    raise TypeError("now 必须是 datetime 或 ISO 时间字符串")
+
+
+def _fmt_ts(dt):
+    return dt.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _parse_ts(raw):
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    try:
+        return datetime.datetime.strptime(s[:19], "%Y-%m-%d %H:%M:%S")
+    except ValueError:
         try:
-            if action == "report":
-                from pai.orchestrator import Orchestrator
-                out = Orchestrator(mem).office_report(payload)
-                msg = "定时报表已生成：%s" % out.get("excel")
-                if mem is not None:
-                    mem.push_outbox(msg, trigger_id=rid, channel="report")
-                EG.audit("report_schedule", "medium", "allow", str(rid), msg)
-                fired.append({"id": rid, "name": name, "action": "report", "result": out})
-            else:
-                if mem is not None:
-                    mem.push_outbox(str(prompt), trigger_id=rid, channel="reminder")
-                EG.audit("reminder", "low", "allow", str(rid), str(prompt)[:500])
-                fired.append({"id": rid, "name": name, "prompt": prompt})
-            mark_done(rid, now)
+            return datetime.datetime.fromisoformat(s).replace(tzinfo=None)
+        except ValueError:
+            return None
+
+
+def _owner():
+    return "pid:%d:thread:%s" % (os.getpid(), threading.get_ident())
+
+
+def _lease_seconds():
+    raw = os.environ.get("PAI_REMINDER_LEASE_SECONDS")
+    if raw not in (None, ""):
+        try:
+            return max(0, int(raw))
+        except (TypeError, ValueError):
+            pass
+    return max(0, int(CLAIM_LEASE_SECONDS))
+
+
+def _retry_delay(attempts):
+    try:
+        n = int(attempts)
+    except (TypeError, ValueError):
+        n = 1
+    if n <= 1:
+        return 0
+    return min(RETRY_MAX_SECONDS, RETRY_BASE_SECONDS * (2 ** (min(n, 10) - 2)))
+
+
+def _run_row(c, rid, day):
+    return c.execute("SELECT * FROM reminder_runs WHERE rid=? AND day=?",
+                     (int(rid), str(day))).fetchone()
+
+
+def _read_run(rid, day):
+    c = _conn()
+    try:
+        return _run_row(c, rid, day)
+    finally:
+        c.close()
+
+
+def _run_channel(run):
+    ch = str(run["channel"] or "") if run is not None else ""
+    if ch:
+        return ch
+    return REMINDER_CHANNEL_REPORT if _load_result(run) else REMINDER_CHANNEL_REMINDER
+
+
+def _run_message(run):
+    msg = str(run["message"] or "") if run is not None else ""
+    if msg:
+        return msg
+    stored = _load_result(run)
+    if stored:
+        out = stored.get("out") or {}
+        if isinstance(out, dict):
+            return "定时报表已生成：%s" % out.get("excel")
+    return ""
+
+
+def _run_hwm(run):
+    try:
+        return int(run["outbox_hwm"])
+    except (TypeError, ValueError):
+        return -1
+
+
+def _load_result(run):
+    if run is None:
+        return None
+    try:
+        data = json.loads(str(run["result"] or ""))
+    except (TypeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _is_stale(run, now):
+    ts = _parse_ts(run["updated_at"] if run is not None else "")
+    if ts is None:
+        ts = _parse_ts(run["claimed_at"] if run is not None else "")
+    if ts is None:
+        return True
+    return (now - ts).total_seconds() >= _lease_seconds()
+
+
+def _audit_delivery(ok, action, rid, detail):
+    """只追加审计事实，不改审批/授权语义；失败也不影响投递状态机收口。"""
+    try:
+        from pai import exec_guard as EG
+        detail = str(detail or "")[:500]
+        if str(action or "") == "report":
+            EG.audit("report_schedule", "medium", "allow" if ok else "deny", str(rid), detail)
+        else:
+            EG.audit("reminder", "low", "allow" if ok else "deny", str(rid), detail)
+    except Exception:
+        pass
+
+
+def _outbox_hwm(mem):
+    """记录投递前的 outbox 最大 id：崩溃恢复只认这个水位之后的行，避免把旧提醒当成本次投递。"""
+    if mem is None:
+        return -1
+    reader = getattr(mem, "read_outbox", None)
+    if not callable(reader):
+        return -1
+    try:
+        rows = reader()
+    except Exception:
+        return -1
+    high = 0
+    for row in rows or []:
+        try:
+            high = max(high, int((row or {}).get("id") or 0))
+        except (TypeError, ValueError):
+            continue
+    return high
+
+
+def _reconcile_with_outbox(mem, rid, channel, message, hwm):
+    """显式对账：本次投递是否已经写进 outbox。返回 delivered/not_delivered/unknown。"""
+    if mem is None:
+        return {"status": "unknown", "outbox_id": 0}
+    reader = getattr(mem, "read_outbox", None)
+    if not callable(reader):
+        return {"status": "unknown", "outbox_id": 0}
+    try:
+        rows = reader()
+    except Exception:
+        return {"status": "unknown", "outbox_id": 0}
+    for row in rows or []:
+        row = row or {}
+        if str(row.get("trigger_id") or "") != str(rid):
+            continue
+        if str(row.get("channel") or "") != str(channel):
+            continue
+        if str(row.get("message") or "") != str(message):
+            continue
+        try:
+            oid = int(row.get("id") or 0)
+        except (TypeError, ValueError):
+            oid = 0
+        if hwm is not None and hwm >= 0 and oid <= hwm:
+            continue
+        return {"status": "delivered", "outbox_id": oid}
+    return {"status": "not_delivered", "outbox_id": 0}
+
+
+def _claim_from(reminder, run, day):
+    return {
+        "rid": int(reminder["id"]),
+        "name": str(reminder["name"] or ""),
+        "prompt": str(reminder["prompt"] or ""),
+        "action": str(reminder["action"] or "reminder"),
+        "payload": str(reminder["payload"] or ""),
+        "day": str(day),
+        "token": str(run["token"] or ""),
+        "attempts": int(run["attempts"] or 0),
+        "owner": str(run["owner"] or ""),
+        "channel": str(run["channel"] or ""),
+        "message": str(run["message"] or ""),
+        "result": str(run["result"] or ""),
+    }
+
+
+def _finish_delivered_conn(c, rid, day, token, now, outbox_id=0,
+                           from_states=(RUN_DELIVERING,)):
+    states = tuple(from_states)
+    placeholders = ",".join("?" for _ in states)
+    cur = c.execute(
+        "UPDATE reminder_runs SET state=?, delivered_at=?, updated_at=?, outbox_id=?, "
+        "last_error='', next_retry_at='', token='' "
+        "WHERE rid=? AND day=? AND token=? AND state IN (%s)" % placeholders,
+        tuple([RUN_DELIVERED, _fmt_ts(now), _fmt_ts(now), int(outbox_id or 0),
+               int(rid), str(day), str(token)] + list(states)))
+    if cur.rowcount != 1:
+        return False
+    c.execute("UPDATE reminders SET last_run=? WHERE id=?",
+              (now.strftime("%Y-%m-%d %H:%M"), int(rid)))
+    return True
+
+
+def _finish_delivered(rid, day, token, now, outbox_id=0,
+                      from_states=(RUN_DELIVERING,)):
+    c = _conn()
+    try:
+        with c:
+            return _finish_delivered_conn(c, rid, day, token, now, outbox_id, from_states)
+    finally:
+        c.close()
+
+
+def _mark_failed_conn(c, rid, day, token, now, error, from_state=RUN_DELIVERING):
+    run = _run_row(c, rid, day)
+    if run is None or str(run["token"] or "") != str(token) \
+            or str(run["state"] or "") != str(from_state):
+        return False
+    attempts = int(run["attempts"] or 1)
+    retry_at = now + datetime.timedelta(seconds=_retry_delay(attempts))
+    cur = c.execute(
+        "UPDATE reminder_runs SET state=?, updated_at=?, last_error=?, next_retry_at=? "
+        "WHERE rid=? AND day=? AND token=? AND state=?",
+        (RUN_FAILED, _fmt_ts(now), str(error or "")[:1000], _fmt_ts(retry_at),
+         int(rid), str(day), str(token), str(from_state)))
+    return cur.rowcount == 1
+
+
+def _mark_failed(rid, day, token, now, error, from_state=RUN_DELIVERING):
+    c = _conn()
+    try:
+        with c:
+            return _mark_failed_conn(c, rid, day, token, now, error, from_state)
+    finally:
+        c.close()
+
+
+def _mark_uncertain_conn(c, rid, day, token, now, error, from_state=RUN_DELIVERING):
+    if from_state == RUN_CLAIMED:
+        states = (RUN_CLAIMED, RUN_DELIVERING)
+    else:
+        states = (RUN_DELIVERING, RUN_UNCERTAIN)
+    placeholders = ",".join("?" for _ in states)
+    cur = c.execute(
+        "UPDATE reminder_runs SET state=?, updated_at=?, last_error=?, next_retry_at='' "
+        "WHERE rid=? AND day=? AND token=? AND state IN (%s)" % placeholders,
+        tuple([RUN_UNCERTAIN, _fmt_ts(now), str(error or "")[:1000],
+               int(rid), str(day), str(token)] + list(states)))
+    return cur.rowcount == 1
+
+
+def _mark_uncertain(rid, day, token, now, error, from_state=RUN_DELIVERING):
+    c = _conn()
+    try:
+        with c:
+            return _mark_uncertain_conn(c, rid, day, token, now, error, from_state)
+    finally:
+        c.close()
+
+
+def _reclaim_run(c, reminder, run, day, now, owner):
+    """用 CAS 接管一条陈年/失败记录；抢不到返回 None，绝不重复领。"""
+    expected = str(run["state"] or "")
+    token = uuid.uuid4().hex
+    now_ts = _fmt_ts(now)
+    cur = c.execute(
+        "UPDATE reminder_runs SET state=?, token=?, owner=?, attempts=attempts+1, "
+        "claimed_at=?, updated_at=?, last_error='', next_retry_at='' "
+        "WHERE rid=? AND day=? AND token=? AND state=?",
+        (RUN_CLAIMED, token, str(owner), now_ts, now_ts,
+         int(reminder["id"]), str(day), str(run["token"] or ""), expected))
+    if cur.rowcount != 1:
+        return None
+    fresh = _run_row(c, reminder["id"], day)
+    return _claim_from(reminder, fresh, day) if fresh is not None else None
+
+
+def _claim_one(c, mem, reminder, day, now, owner):
+    rid = int(reminder["id"])
+    token = uuid.uuid4().hex
+    now_ts = _fmt_ts(now)
+    c.execute(
+        "INSERT OR IGNORE INTO reminder_runs(rid, day, state, token, owner, attempts, "
+        "claimed_at, updated_at) VALUES(?,?,?,?,?,?,?,?)",
+        (rid, str(day), RUN_CLAIMED, token, str(owner), 1, now_ts, now_ts))
+    run = _run_row(c, rid, day)
+    if run is None:
+        return None
+    if str(run["state"] or "") == RUN_CLAIMED and str(run["token"] or "") == token:
+        return _claim_from(reminder, run, day)
+    state = str(run["state"] or "")
+    if state in (RUN_DELIVERED, RUN_UNCERTAIN):
+        return None
+    if state in (RUN_CLAIMED, RUN_DELIVERING):
+        if not _is_stale(run, now):
+            return None  # 另一个轮询者还在租约内，不能抢
+        if state == RUN_CLAIMED:
+            return _reclaim_run(c, reminder, run, day, now, owner)
+        # delivering 且租约已过：先显式对账；确认没投出去才允许接管，否则置为不明。
+        channel = _run_channel(run)
+        message = _run_message(run)
+        outcome = _reconcile_with_outbox(mem, rid, channel, message, _run_hwm(run))
+        if outcome["status"] == "delivered":
+            if _finish_delivered_conn(c, rid, day, str(run["token"] or ""), now,
+                                      outcome.get("outbox_id"), from_states=(RUN_DELIVERING,)):
+                _audit_delivery(True, "report" if channel == REMINDER_CHANNEL_REPORT else "reminder",
+                                rid, message)
+            return None
+        if outcome["status"] == "not_delivered":
+            return _reclaim_run(c, reminder, run, day, now, owner)
+        _mark_uncertain_conn(c, rid, day, str(run["token"] or ""), now,
+                             "租约过期且无法核对 outbox；不自动重试", RUN_DELIVERING)
+        return None
+    if state == RUN_FAILED:
+        retry_at = _parse_ts(run["next_retry_at"])
+        if retry_at is not None and now < retry_at:
+            return None
+        return _reclaim_run(c, reminder, run, day, now, owner)
+    return None
+
+
+def claim_due(mem=None, now=None, owner=None):
+    """原子领取今天到点的提醒；返回只属于本执行器的 claim（含一次性令牌）。
+
+    同一 提醒id+当天 只有一条 reminder_runs 记录；并发/重启的另一个执行器只能看到
+    claimed/delivering/delivered 并跳过，或在租约过期后走显式对账接管。
+    """
+    now = _now_local(now)
+    day = now.strftime("%Y-%m-%d")
+    owner = str(owner or _owner())
+    candidates = due(now)
+    claims = []
+    c = _conn()
+    try:
+        with c:
+            for rid, _name, _prompt, _action, _payload in candidates:
+                reminder = c.execute(
+                    "SELECT id,name,time_str,prompt,last_run,enabled,action,payload "
+                    "FROM reminders WHERE id=?", (int(rid),)).fetchone()
+                if reminder is None or not int(reminder["enabled"] or 0):
+                    continue
+                # due() 到领到之间可能已被另一执行器投递（旧字段 last_run 同步写入）。
+                if str(reminder["last_run"] or "").startswith(day):
+                    continue
+                claim = _claim_one(c, mem, reminder, day, now, owner)
+                if claim is not None:
+                    claims.append(claim)
+    finally:
+        c.close()
+    return claims
+
+
+def _office_report(mem, payload):
+    """定时报表生成出口；独立函数便于测试替换，不改变 Office 模块行为。"""
+    from pai.orchestrator import Orchestrator
+    return Orchestrator(mem).office_report(str(payload))
+
+
+def _prepare_delivery(mem, claim, run):
+    """准备投递内容；报表只在没有可复用收据时生成一次，生成结果随后落库。"""
+    action = str(claim.get("action") or "reminder")
+    if action != "report":
+        message = str(claim.get("prompt") or "")
+        if not message.strip():
+            raise ValueError("提醒内容为空，拒绝投递")
+        return {"channel": REMINDER_CHANNEL_REMINDER, "message": message, "result": ""}
+    payload = str(claim.get("payload") or "")
+    if not payload.strip():
+        raise ValueError("定时报表缺少来源文件")
+    stored = _load_result(run)
+    out = None
+    if stored is not None and str(stored.get("payload") or "") == payload \
+            and isinstance(stored.get("out"), dict):
+        out = stored.get("out")  # 上次已生成、只是没投出去：复用收据，不重复跑报表
+    if out is None:
+        out = _office_report(mem, payload)
+        if not isinstance(out, dict) or out.get("ok") is not True:
+            raise ValueError("定时报表生成未返回 ok=true：%r" % (out,))
+    message = "定时报表已生成：%s" % (out.get("excel") or out.get("markdown") or "")
+    return {"channel": REMINDER_CHANNEL_REPORT, "message": message,
+            "result": json.dumps({"payload": payload, "out": out}, ensure_ascii=False),
+            "report": out}
+
+
+def deliver_claim(mem, claim, now=None):
+    """投递一条已领取的提醒；只以落库的 delivered 状态为准，失败绝不返回成功。"""
+    now = _now_local(now)
+    rid = int(claim["rid"])
+    day = str(claim["day"])
+    token = str(claim["token"])
+    action = str(claim.get("action") or "reminder")
+    run = _read_run(rid, day)
+    lost = {"ok": False, "status": "claim_lost", "rid": rid, "day": day,
+            "name": claim.get("name"), "action": action,
+            "prompt": claim.get("prompt"), "error": "领取已不属于本次执行"}
+    if run is None or str(run["token"] or "") != token \
+            or str(run["state"] or "") != RUN_CLAIMED:
+        return lost
+    try:
+        prepared = _prepare_delivery(mem, claim, run)
+    except Exception as e:
+        error = "%s: %s" % (type(e).__name__, e)
+        _mark_failed(rid, day, token, now, error, from_state=RUN_CLAIMED)
+        _audit_delivery(False, action, rid, error)
+        return {"ok": False, "status": "failed", "rid": rid, "day": day,
+                "name": claim.get("name"), "action": action,
+                "prompt": claim.get("prompt"), "error": error}
+    channel = prepared["channel"]
+    message = prepared["message"]
+    result_json = prepared.get("result") or ""
+    hwm = _outbox_hwm(mem)
+    c = _conn()
+    try:
+        with c:
+            cur = c.execute(
+                "UPDATE reminder_runs SET state=?, updated_at=?, channel=?, message=?, "
+                "result=?, outbox_hwm=?, last_error='' "
+                "WHERE rid=? AND day=? AND token=? AND state=?",
+                (RUN_DELIVERING, _fmt_ts(now), channel, message, result_json, hwm,
+                 rid, day, token, RUN_CLAIMED))
+            if cur.rowcount != 1:
+                return lost
+    finally:
+        c.close()
+    # 投递前先对账：上次其实已写入 outbox、只是没来得及回写状态，就不能再投一遍。
+    outcome = _reconcile_with_outbox(mem, rid, channel, message, hwm)
+    if outcome["status"] == "delivered":
+        if _finish_delivered(rid, day, token, now, outcome.get("outbox_id")):
+            _audit_delivery(True, action, rid, message)
+            return {"ok": True, "status": "delivered", "recovered": True,
+                    "rid": rid, "day": day, "name": claim.get("name"), "action": action,
+                    "prompt": claim.get("prompt"), "message": message, "channel": channel,
+                    "outbox_id": outcome.get("outbox_id"), "result": prepared.get("report")}
+        _mark_uncertain(rid, day, token, now, "投递已存在但状态提交失败")
+        return {"ok": False, "status": "uncertain", "rid": rid, "day": day,
+                "name": claim.get("name"), "action": action,
+                "prompt": claim.get("prompt"), "error": "投递已存在但状态提交失败"}
+    if outcome["status"] == "unknown":
+        error = "无法读取 outbox，投递状态不明；不自动重试"
+        _mark_uncertain(rid, day, token, now, error)
+        _audit_delivery(False, action, rid, error)
+        return {"ok": False, "status": "uncertain", "rid": rid, "day": day,
+                "name": claim.get("name"), "action": action,
+                "prompt": claim.get("prompt"), "error": error}
+    dedupe_key = "%s:%d:%s:%s" % (channel, rid, day,
+                                  "report" if channel == REMINDER_CHANNEL_REPORT else "reminder")
+    try:
+        once = getattr(mem, "push_outbox_once", None)
+        if callable(once):
+            outbox_id, created = once(message, trigger_id=rid, channel=channel,
+                                      dedupe_key=dedupe_key)
+        else:  # 兼容旧 Memory 替身/旧库测试；正式 Memory 总有 once
+            outbox_id, created = mem.push_outbox(
+                message, trigger_id=rid, channel=channel), True
+    except Exception as e:
+        error = "%s: %s" % (type(e).__name__, e)
+        outcome = _reconcile_with_outbox(mem, rid, channel, message, hwm)
+        if outcome["status"] == "delivered":
+            if _finish_delivered(rid, day, token, now, outcome.get("outbox_id")):
+                _audit_delivery(True, action, rid, message)
+                return {"ok": True, "status": "delivered", "recovered": True,
+                        "rid": rid, "day": day, "name": claim.get("name"),
+                        "action": action, "prompt": claim.get("prompt"),
+                        "message": message, "channel": channel,
+                        "outbox_id": outcome.get("outbox_id"),
+                        "result": prepared.get("report")}
+            _mark_uncertain(rid, day, token, now, "投递异常且状态提交失败：" + error)
+            return {"ok": False, "status": "uncertain", "rid": rid, "day": day,
+                    "name": claim.get("name"), "action": action,
+                    "prompt": claim.get("prompt"), "error": error}
+        if outcome["status"] == "unknown":
+            _mark_uncertain(rid, day, token, now, error + "；outbox 不可读，结果不明")
+            _audit_delivery(False, action, rid, error)
+            return {"ok": False, "status": "uncertain", "rid": rid, "day": day,
+                    "name": claim.get("name"), "action": action,
+                    "prompt": claim.get("prompt"), "error": error}
+        _mark_failed(rid, day, token, now, error)
+        _audit_delivery(False, action, rid, error)
+        return {"ok": False, "status": "failed", "rid": rid, "day": day,
+                "name": claim.get("name"), "action": action,
+                "prompt": claim.get("prompt"), "error": error}
+    if not _finish_delivered(rid, day, token, now, outbox_id):
+        # outbox 已写入（created=False 表示另一个执行器先写了同一 dedupe 行），
+        # 但状态没提交成功：不报成功，交下一次恢复对账，不重复投。
+        _mark_uncertain(rid, day, token, now, "投递已写入 outbox 但状态提交失败")
+        return {"ok": False, "status": "uncertain", "rid": rid, "day": day,
+                "name": claim.get("name"), "action": action,
+                "prompt": claim.get("prompt"), "error": "投递已写入 outbox 但状态提交失败"}
+    _audit_delivery(True, action, rid, message)
+    return {"ok": True, "status": "delivered", "rid": rid, "day": day,
+            "name": claim.get("name"), "action": action, "prompt": claim.get("prompt"),
+            "message": message, "channel": channel, "outbox_id": outbox_id,
+            "result": prepared.get("report")}
+
+
+def run_due_once(mem=None, now=None, owner=None):
+    """唯一执行入口：claim_due -> deliver_claim。Web 线程与 job_worker 都只调这里。"""
+    now = _now_local(now)
+    if mem is None:
+        return {"ok": True, "mode": "claim-deliver", "claimed": 0, "delivered": 0,
+                "failed": 0, "uncertain": 0, "claim_lost": 0, "items": [],
+                "skipped": "no_outbox", "at": _fmt_ts(now)}
+    owner = str(owner or _owner())
+    claims = claim_due(mem, now=now, owner=owner)
+    items = []
+    counts = {"delivered": 0, "failed": 0, "uncertain": 0, "claim_lost": 0}
+    for claim in claims:
+        try:
+            item = deliver_claim(mem, claim, now=now)
         except Exception as e:
-            mark_done(rid, now)
-            if mem is not None:
-                mem.push_outbox("定时报表失败：%s" % e, trigger_id=rid, channel="report")
-            EG.audit("report_schedule", "medium", "deny", str(rid), "%s: %s" % (type(e).__name__, e))
-    if fired:
+            # 兜底：任何意外都只能落到「不明」，绝不把异常吞成功。
+            error = "%s: %s" % (type(e).__name__, e)
+            try:
+                _mark_uncertain(int(claim["rid"]), str(claim["day"]),
+                                str(claim["token"]), now, error, from_state=RUN_CLAIMED)
+            except Exception:
+                pass
+            item = {"ok": False, "status": "uncertain", "rid": claim.get("rid"),
+                    "day": claim.get("day"), "name": claim.get("name"),
+                    "action": claim.get("action"), "prompt": claim.get("prompt"),
+                    "error": error}
+        for key in ("rid", "day", "name", "action", "prompt"):
+            item.setdefault(key, claim.get(key))
+        status = str(item.get("status") or "")
+        if status in counts:
+            counts[status] += 1
+        items.append(item)
+    if counts["delivered"]:
         try:
             import winsound
             winsound.MessageBeep(winsound.MB_ICONASTERISK)
         except Exception:
             pass
+    return {"ok": counts["failed"] == 0 and counts["uncertain"] == 0
+            and counts["claim_lost"] == 0,
+            "mode": "claim-deliver", "owner": owner,
+            "claimed": len(claims), "delivered": counts["delivered"],
+            "failed": counts["failed"], "uncertain": counts["uncertain"],
+            "claim_lost": counts["claim_lost"], "items": items, "at": _fmt_ts(now)}
+
+
+def fire_due(mem=None, now=None):
+    """兼容旧调用：走唯一 claim/deliver 路径；只返回真正 delivered 的条目。"""
+    scan = run_due_once(mem, now=now)
+    fired = []
+    for item in scan.get("items") or []:
+        if item.get("status") != "delivered":
+            continue
+        if str(item.get("action") or "") == "report":
+            fired.append({"id": item["rid"], "name": item.get("name"),
+                          "action": "report", "result": item.get("result")})
+        else:
+            fired.append({"id": item["rid"], "name": item.get("name"),
+                          "prompt": item.get("prompt")})
     return fired
 
 
+def reconcile_reminder(mem=None, rid=None, day=None, now=None):
+    """显式对账：处理租约过期的 delivering 与 uncertain，先查 outbox 再决定。
+
+    outbox 里已有本次投递 -> delivered（不重复投）；
+    能确认没有投出去 -> failed（下一轮按退避重试）；
+    outbox 读不了 -> 保持 uncertain（不自动重试，等待人工/下次对账）。
+    """
+    now = _now_local(now)
+    day = str(day or now.strftime("%Y-%m-%d"))
+    summary = {"day": day, "delivered": 0, "retryable": 0, "uncertain": 0, "skipped": 0}
+    c = _conn()
+    try:
+        with c:
+            q = ("SELECT * FROM reminder_runs WHERE day=? AND state IN (?,?)")
+            args = [day, RUN_DELIVERING, RUN_UNCERTAIN]
+            if rid is not None:
+                q += " AND rid=?"
+                args.append(int(rid))
+            runs = c.execute(q, args).fetchall()
+            for run in runs:
+                rid_i = int(run["rid"])
+                if str(run["state"] or "") == RUN_DELIVERING and not _is_stale(run, now):
+                    summary["skipped"] += 1
+                    continue
+                channel = _run_channel(run)
+                message = _run_message(run)
+                outcome = _reconcile_with_outbox(mem, rid_i, channel, message, _run_hwm(run))
+                if outcome["status"] == "delivered":
+                    if _finish_delivered_conn(c, rid_i, day, str(run["token"] or ""), now,
+                                              outcome.get("outbox_id"),
+                                              from_states=(RUN_DELIVERING, RUN_UNCERTAIN)):
+                        _audit_delivery(
+                            True,
+                            "report" if channel == REMINDER_CHANNEL_REPORT else "reminder",
+                            rid_i, message)
+                        summary["delivered"] += 1
+                    else:
+                        summary["skipped"] += 1
+                elif outcome["status"] == "not_delivered":
+                    cur = c.execute(
+                        "UPDATE reminder_runs SET state=?, updated_at=?, last_error=?, "
+                        "next_retry_at=? WHERE rid=? AND day=? AND token=? "
+                        "AND state IN (?,?)",
+                        (RUN_FAILED, _fmt_ts(now), "对账确认上次未投递；可重试",
+                         _fmt_ts(now), rid_i, day, str(run["token"] or ""),
+                         RUN_DELIVERING, RUN_UNCERTAIN))
+                    summary["retryable"] += int(cur.rowcount == 1)
+                else:
+                    cur = c.execute(
+                        "UPDATE reminder_runs SET state=?, updated_at=?, last_error=? "
+                        "WHERE rid=? AND day=? AND token=? AND state IN (?,?)",
+                        (RUN_UNCERTAIN, _fmt_ts(now),
+                         "对账无法读取 outbox；保持不明，不自动重试",
+                         rid_i, day, str(run["token"] or ""),
+                         RUN_DELIVERING, RUN_UNCERTAIN))
+                    summary["uncertain"] += int(cur.rowcount == 1)
+    finally:
+        c.close()
+    return summary
+
+
 def run_reminder_loop(mem, stop=None, interval=20):
-    """后台线程：每 interval 秒查一次；同一条 remind 当天只发一次。"""
-    import time
-    while stop is None or not stop.is_set():
-        try:
-            fire_due(mem)
-        except Exception:
-            pass
-        if stop is None:
-            time.sleep(interval)
-        else:
-            stop.wait(interval)
+    """后台线程：只调唯一入口 run_due_once；同一条提醒当天只会真正投递一次。"""
+    global _LOOP_ACTIVE
+    _LOOP_ACTIVE += 1
+    try:
+        while stop is None or not stop.is_set():
+            try:
+                run_due_once(mem)
+            except Exception:
+                pass
+            if stop is None:
+                time.sleep(interval)
+            else:
+                stop.wait(interval)
+    finally:
+        _LOOP_ACTIVE = max(0, _LOOP_ACTIVE - 1)
+
+
+def run_state(rid, day=None, now=None):
+    """读某条提醒当天的投递状态（供界面/测试/人工核对）；没领过返回 None。"""
+    day = str(day or _now_local(now).strftime("%Y-%m-%d"))
+    run = _read_run(rid, day)
+    if run is None:
+        return None
+    data = dict(run)
+    data["attempts"] = int(data.get("attempts") or 0)
+    return data
 
 
 def mark_done(rid, when=None):

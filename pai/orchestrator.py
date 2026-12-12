@@ -45,6 +45,7 @@ from . import prompt_layout as PL
 from . import capability_router as CR
 from . import code_route as CRO
 from . import memory_layers as ML
+from . import session_context as SESS
 
 # 密钥护栏（ADR-017 红线的内核级落实）：用户若把 API Key/私钥当成聊天内容贴进来，
 # 一律拦截——不落库、不反思、不召回、不联网调用，也不回显原句。密钥只应走
@@ -183,7 +184,7 @@ def reasoning_block(text):
 
 def _build_prompt(text, recalled, facts, principles=None, culture=None, affect=None,
                   self_desc=None, extra_rule=None, memory_ctx=None, wiki_ctx=None,
-                  router_ctx=None, poetry_ctx=None, reminders=None):
+                  router_ctx=None, poetry_ctx=None, reminders=None, session_block=None):
     """拼装提示。★ 内容一个字没改，只是把【顺序】交给 prompt_layout。
 
     改动原因（实测）：约 1900 字提示冷 prefill 4B 要 88.8s，而同一前缀第二次 0.2s。
@@ -235,7 +236,18 @@ def _build_prompt(text, recalled, facts, principles=None, culture=None, affect=N
     parts["culture"] = "[可引用的文化背景（检索所得，非我生成；引用时须标出处）]\n" + (
         "\n".join(f'- {c["ref"]}：{c["text"]}' for c in culture[:3]) if culture
         else "- (无相关，不必强行引典)")
-    return PL.render(parts)
+    prompt = PL.render(parts)
+    # 同会话短期上下文：PL 的布局表只管长期记忆段的顺序，这里不往它里面塞未知 key
+    # （render 会忽略未知段并往 stderr 打一行），而是插在最后一段 [用户] 之前——
+    # 位置稳定，内容与预算都由 pai/session_context.py 决定。
+    if session_block:
+        anchor = parts["user"]
+        block = str(session_block).strip()
+        if anchor and prompt.endswith(anchor):
+            prompt = prompt[:-len(anchor)] + block + "\n\n" + anchor
+        else:
+            prompt = block + "\n\n" + prompt
+    return prompt
 
 
 def _looks_identity(text):
@@ -1032,7 +1044,16 @@ class Orchestrator:
         return str(content or "").encode("utf-8")
 
     def handle(self, text, channel="cli", council=None, on_delta=None, extra_rule=None,
-               ephemeral=False, model=None, on_reasoning=None):
+               ephemeral=False, model=None, on_reasoning=None, session_id=None,
+               context_profile=None, context_budget=None, on_stage=None,
+               extra_turns=None):
+        def stage(name):
+            if on_stage is not None:
+                try:
+                    on_stage(name)
+                except Exception:
+                    pass
+
         if (os.environ.get("PAI_AGENT_ENGINE") or "").strip().lower() == "qwen_agent" and not ephemeral:
             try:
                 msg = self.qwen_agent(text, on_delta=on_delta)
@@ -1062,6 +1083,7 @@ class Orchestrator:
                 "principles_used": [], "reflection": {}, "models": [],
                 "cost": 0.0, "tokens": 0, "affect": None}}
 
+        stage("context_start")
         # 能力路由：明确说“查书/查记忆/时间账本/今日简报”时直接执行，不走模型。
         cap = CR.dispatch(text, mem=self.mem)
         if cap is not None:
@@ -1071,8 +1093,14 @@ class Orchestrator:
         game_mode = _looks_game_prompt(text)
         if game_mode:
             ephemeral = True
+        # 会话边界（core batch item2）：请求里的有效 session_id 优先——App 多会话时
+        # 每轮 episode 落在这个会话名下；没有就沿用进程会话 id（旧客户端/CLI 行为不变）。
+        # 短期上下文只认【显式】session_id（见下方 session_ctx）：不拿进程 id 顶替，
+        # 否则旧客户端、SSE 回退和并行追问会混进同一个“最近对话”。
+        req_sid = SESS.normalize_session_id(session_id)
+        sid = req_sid or self.session_id
         _t0 = time.time()
-        ep_id = None if ephemeral else self.mem.write_episode("user", text, self.session_id)
+        ep_id = None if ephemeral else self.mem.write_episode("user", text, sid)
 
         # M5：先更新心境（只写 affective_state 一行），再组 prompt——语气依赖它。
         # ephemeral（例如游戏代玩）不改心境、不写记忆。
@@ -1085,6 +1113,19 @@ class Orchestrator:
         # Phase2：M4 反思引擎取代 Phase1 的 _naive_extract——
         # 蒸馏 fact + 合成 principle，让原则在【本轮】就能进入 grounded 上下文。
         reflection = {} if ephemeral else M4.reflect(self.mem)
+
+        # core batch item2：短期上下文与长期记忆解耦。
+        # · 只按显式 session_id 构建（无有效 session = 不建，绝不跨会话猜）；
+        # · 预算显式传（条数/字数），trace 只记计数，不记原文；
+        # · long_term = 长期记忆开关（本路径里与 ephemeral 同义），只影响长期段，
+        #   关掉长期记忆时，本会话此前的轮次仍然可用。
+        session_ctx = SESS.build(self.mem, text=text, session_id=session_id,
+                                 profile=context_profile,
+                                 long_term=not ephemeral,
+                                 context_budget=context_budget,
+                                 extra_turns=extra_turns,
+                                 current_episode_id=ep_id,
+                                 current_persisted=(ep_id is not None))
 
         if ephemeral:
             recalled, facts, principles, culture = [], [], [], []
@@ -1115,7 +1156,7 @@ class Orchestrator:
         if not ephemeral and MB.enabled():
             try:
                 brain = MB.MemoryBrain(self.mem)
-                nb = brain.notebook(self.session_id)
+                nb = brain.notebook(sid)
                 br = brain.recall(text, k=3)
                 parts = []
                 if nb:
@@ -1173,13 +1214,16 @@ class Orchestrator:
                                SM.prompt_block(self.mem), extra_rule=extra_rule,
                                memory_ctx=memory_ctx, wiki_ctx=wiki_ctx,
                                router_ctx=router_ctx, poetry_ctx=poetry_ctx,
-                               reminders=reminders)
+                               reminders=reminders,
+                               session_block=session_ctx.get("prompt") or None)
         if os.environ.get("PAI_DEBUG_PROFILE") == "1":
             print("PROFILE prompt %.2fs len=%d" % (time.time() - _t0, len(prompt)),
                   file=sys.stderr, flush=True)
         if TL.enabled() and council_models is None:
             prompt = prompt + "\n\n" + TL.instruction()
+        stage("context_built")
 
+        stage("model_start")
         code_routed = False
         if (model is None and council_models is None
                 and os.environ.get("PAI_CODE_ROUTE", "1").strip().lower() not in ("0", "off", "false", "no")
@@ -1300,8 +1344,8 @@ class Orchestrator:
         # M5：输出侧只删“假安慰”小句（重情绪时），不改信息、不加内容。
         if not ephemeral:
             response = M5.modulate(response, affect_state)
-            self.mem.write_episode("ai", response, self.session_id)
-            ACT.record_chat(self.session_id, ep_id, channel=channel,
+            self.mem.write_episode("ai", response, sid)
+            ACT.record_chat(sid, ep_id, channel=channel,
                             facts=len(facts), principles=len(principles),
                             model=(proposals[0]["model"] if proposals else ""))
 
@@ -1339,6 +1383,8 @@ class Orchestrator:
                             "tokens": review["meter"]["tokens"]},
             "tool_use": tool_use,
             "reasoning": reasoning_policy(text),
+            # core batch item2：本会话短期上下文的证据（只放计数/预算/边界，不含原文）。
+            "session_context": SESS.evidence(session_ctx),
         }
         if router_trace is not None:
             trace["router"] = router_trace
@@ -1350,7 +1396,7 @@ class Orchestrator:
             trace["memory"] = memory_trace
             if brain is not None:
                 try:
-                    brain.update_notebook(self.session_id, last_user=text[:200],
+                    brain.update_notebook(sid, last_user=text[:200],
                                           last_answer=response[:300])
                 except Exception:
                     pass

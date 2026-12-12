@@ -158,6 +158,11 @@ global.setTimeout = () => 0;
         self.assertFalse(result["hasC"])
         self.assertEqual(result["active"], "C")
 
+    def test_task_rail_skips_prefetch_when_already_collapsed(self):
+        self.assertIn("if (!document.querySelector('.app').classList.contains('task-collapsed')) {", self.text)
+        self.assertIn("taskRailNote('右栏已收起，展开后加载任务。');", self.text)
+        self.assertIn("if (!collapsed && was) loadTaskRail();", self.text)
+
 
 if __name__ == "__main__":
     unittest.main()
