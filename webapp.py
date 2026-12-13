@@ -3172,28 +3172,35 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
     failed = []
     path = str(db_path or DB)
 
+    state_lock = threading.Lock()
+
     def run():
         global mem, orch, tasks, skills, convs
+        local_mem = local_orch = local_tasks = local_skills = local_convs = None
         try:
-            mem = Memory(path)
-            orch = Orchestrator(mem)
-            tasks = TL.TaskLedger(Path(path).parent / "tasks.db")
-            skills = SL.SkillLibrary(PF.skills_dir(), include_builtin=True)
-            convs = CONV.ConversationStore(Path(path).parent / "conversations.db")
+            local_mem = Memory(path)
+            local_orch = Orchestrator(local_mem)
+            local_tasks = TL.TaskLedger(Path(path).parent / "tasks.db")
+            local_skills = SL.SkillLibrary(PF.skills_dir(), include_builtin=True)
+            local_convs = CONV.ConversationStore(Path(path).parent / "conversations.db")
             STARTUP_REPORT["core"] = {"ok": True}
         except Exception as e:
             STARTUP_REPORT["core"] = {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
             failed.append(e)
+            _close_core_resources(local_mem, local_tasks, local_convs)
             ready.set()
             return
-        if cancel.is_set():
-            # 超时后迟到的初始化：关闭已取得的资源，绝不进入服务/提醒。
-            _close_core_resources(mem, tasks, convs)
+        # 取消判定与模块全局发布必须在同一锁边界：超时的 B 不得覆盖 A。
+        with state_lock:
+            if cancel.is_set():
+                _close_core_resources(local_mem, local_tasks, local_convs)
+                ready.set()
+                return
+            mem, orch, tasks, skills, convs = (local_mem, local_orch, local_tasks,
+                                               local_skills, local_convs)
             ready.set()
-            return
-        ready.set()
         if cancel.is_set():
-            _close_core_resources(mem, tasks, convs)
+            _close_core_resources(local_mem, local_tasks, local_convs)
             return
         serving.set()
         try:
@@ -3204,21 +3211,18 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
             pass
         finally:
             httpd.server_close()
-            mem.close()
-            if tasks is not None:
-                tasks.close()
-            if convs is not None:
-                convs.close()
+            _close_core_resources(local_mem, local_tasks, local_convs)
 
     thread = threading.Thread(target=run, daemon=True, name="pai-webapp")
     thread.start()
     if not ready.wait(ready_timeout):
         # 撤下监听并通知未完成的初始化取消；不等待未进入 serve_forever 的线程。
-        cancel.set()
-        try:
-            httpd.server_close()
-        except Exception:
-            pass
+        with state_lock:
+            cancel.set()
+            try:
+                httpd.server_close()
+            except Exception:
+                pass
         raise RuntimeError("本机界面启动超时（记忆库可能被别的进程占着）")
     if failed:
         # core 装配失败：HTTP 线程已返回，关闭监听 socket，不遗留端口。

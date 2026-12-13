@@ -27,6 +27,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.request
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
@@ -665,6 +666,9 @@ class WebappSessionPathsTest(unittest.TestCase):
         self.assertTrue(mem.released.is_set(), "卡點解除後可正常收尾")
 
     def test_start_timeout_releases_listener_and_cancels_late_init(self):
+        a_mem = webapp.mem
+        a_orch = webapp.orch
+        a_httpd = self.httpd
         entered = threading.Event()
         release = threading.Event()
         closed = threading.Event()
@@ -702,7 +706,13 @@ class WebappSessionPathsTest(unittest.TestCase):
         self.assertIsNone(server.reminder, "超时后不得启动提醒线程")
         release.set()
         self.assertTrue(closed.wait(5), "迟到初始化必须归还本次 Memory")
-        self.assertFalse(any(t.name == "pai-reminders" for t in threading.enumerate() if t is not getattr(self.httpd.reminder, "thread", None)),
+        self.assertIs(webapp.mem, a_mem, "B 超时不得覆盖 A 的 Memory")
+        self.assertIs(webapp.orch, a_orch, "B 超时不得覆盖 A 的 Orchestrator")
+        code = urllib.request.urlopen(
+            "http://127.0.0.1:%d/api/state" % a_httpd.server_address[1], timeout=5).getcode()
+        self.assertEqual(code, 200, "A 原 HTTP 路径必须仍可响应")
+        self.assertFalse(any(t.name == "pai-reminders" for t in threading.enumerate()
+                             if t is not getattr(a_httpd.reminder, "thread", None)),
                          "迟到线程不得启动提醒")
 
 
