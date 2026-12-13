@@ -604,6 +604,20 @@ class WebappSessionPathsTest(unittest.TestCase):
         webapp.stop(self.httpd, self.thread)
         self.assertFalse(new.is_alive())
 
+    def test_raw_httpd_shutdown_joins_reminder(self):
+        reminder = self._find_reminder_thread()
+        self.assertIsNotNone(reminder)
+        # 模拟 tests/test_continuity_recall_equivalence.py 的原始 teardown
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join(timeout=5)
+        self.assertFalse(reminder.is_alive(),
+                         "直接 shutdown/server_close 也必须清理提醒线程")
+        # 已停的线程不得再碰下一个临时库
+        next_db = pathlib.Path(self.tmp) / "next_tasks.db"
+        webapp.UNI.DB = next_db
+        self.assertFalse(next_db.exists(), "提醒线程已退出后不得再建新任务库")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

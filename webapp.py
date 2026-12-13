@@ -510,8 +510,57 @@ PAGES = {
 MAX_BODY = 64 * 1024          # 本机单人用；超限直接拒，免得一个烂请求吃掉内存
 
 mem = None                    # 单进程共享；模型生成由 _GEN_LOCK 串行
-_REMINDER_STOP = None
-_REMINDER_THREAD = None
+
+
+class _ReminderRuntime:
+    """每个 webapp 实例自己的提醒线程/stop Event；不依赖可覆盖的全局引用。"""
+    def __init__(self, memory):
+        self.mem = memory
+        self.stop_event = threading.Event()
+        self.thread = threading.Thread(
+            target=self._run, daemon=True, name="pai-reminders")
+        self.stopped = False
+
+    def start(self):
+        self.thread.start()
+
+    def _run(self):
+        try:
+            UNI.run_reminder_loop(self.mem, stop=self.stop_event)
+        finally:
+            try:
+                self.mem.release_thread()
+            except Exception:
+                pass
+
+    def stop_and_join(self, timeout=30):
+        self.stop_event.set()
+        if self.thread.is_alive():
+            self.thread.join(timeout)
+            if self.thread.is_alive():
+                raise RuntimeError(
+                    "reminder thread did not stop within %ss" % timeout)
+        self.stopped = True
+
+
+class _LifecycleHTTPServer(ThreadingHTTPServer):
+    """HTTP server 与提醒执行器同生共死；直接 shutdown/server_close 也清理。"""
+    reminder = None
+
+    def attach_reminder(self, runtime):
+        self.reminder = runtime
+
+    def stop_reminder(self, timeout=30):
+        if self.reminder is not None and not self.reminder.stopped:
+            self.reminder.stop_and_join(timeout)
+
+    def shutdown(self):
+        self.stop_reminder()
+        super().shutdown()
+
+    def server_close(self):
+        self.stop_reminder()
+        super().server_close()
 _collab_store = None
 
 
@@ -3115,7 +3164,7 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
     _GEN_LOCK（有上限的 semaphore）保护，默认允许 1 个长分析 + 2 个连续对话，
     避免无限并发压垮本机 backend。
     """
-    httpd = ThreadingHTTPServer((LOOPBACK, port), Handler)
+    httpd = _LifecycleHTTPServer((LOOPBACK, port), Handler)
     httpd.daemon_threads = True
     ready = threading.Event()
     failed = []
@@ -3154,22 +3203,9 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
         raise failed[0]
     _startup_step("jobs", lambda: JW.start_background(interval=60, dry_run=False))
     _startup_step("audit_projection", JR.start_audit_projection)
-    global _REMINDER_STOP, _REMINDER_THREAD
-    # 先收掉上一个实例（重复 start/stop 不残留旧线程）
-    _stop_reminders(timeout=30)
-    _REMINDER_STOP = threading.Event()
-    def _reminder_main(stop_event):
-        try:
-            UNI.run_reminder_loop(mem, stop=stop_event)
-        finally:
-            try:
-                mem.release_thread()
-            except Exception:
-                pass
-    _REMINDER_THREAD = threading.Thread(
-        target=_reminder_main, args=(_REMINDER_STOP,), daemon=True,
-        name="pai-reminders")
-    _REMINDER_THREAD.start()
+    reminder = _ReminderRuntime(mem)
+    httpd.attach_reminder(reminder)
+    reminder.start()
     _startup_step("proactive", lambda: threading.Thread(
         target=PA.run_background, args=(None, 300, PF.current()), daemon=True,
         name="pai-proactive").start())
@@ -3192,24 +3228,8 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
     return httpd, thread
 
 
-def _stop_reminders(timeout=30):
-    """通知并等待提醒线程结束；超时必须明确报未停妥，不能假报成功。"""
-    global _REMINDER_STOP, _REMINDER_THREAD
-    stop_event = _REMINDER_STOP
-    th = _REMINDER_THREAD
-    if stop_event is not None:
-        stop_event.set()
-    if th is not None and th.is_alive():
-        th.join(timeout)
-        if th.is_alive():
-            raise RuntimeError("reminder thread did not stop within %ss" % timeout)
-    _REMINDER_STOP = None
-    _REMINDER_THREAD = None
-
-
 def stop(httpd, thread=None):
-    """关停。先停提醒线程，再停 server；连接由服务线程自己收尾。"""
-    _stop_reminders(timeout=30)
+    """关停。httpd.shutdown() 会先停本实例提醒线程，再停 server。"""
     try:
         JR.stop_audit_projection()
     except Exception:
