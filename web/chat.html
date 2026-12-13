@@ -3838,10 +3838,21 @@
     modePill.textContent = '月白 · ' + label;
   }
   function modelModeConfirm(value, label) {
+    const ph = Array.from(modelSelect.options).find(o => o.value === '__unverified');
+    if (ph && modelSelect.removeChild) modelSelect.removeChild(ph);
     modelModeConfirmed = {value: String(value), label: String(label || modelModeLabel(value) || value)};
     modelModeRenderConfirmed();
   }
   function modelModeUnverified() {
+    modelSelect.disabled = false;
+    if (!Array.from(modelSelect.options).some(o => o.value === '__unverified')) {
+      const op = document.createElement('option');
+      op.value = '__unverified'; op.textContent = '模型未验证（请选择）'; op.disabled = true;
+      modelSelect.insertBefore ? modelSelect.insertBefore(op, modelSelect.firstChild) : modelSelect.appendChild(op);
+    }
+    if (Array.from(modelSelect.options).some(o => o.value === '__unverified')) {
+      modelSelect.value = '__unverified';
+    }
     modelMeta.textContent = '模型未验证';
     modePill.textContent = '月白 · 模型未验证';
   }
@@ -3902,13 +3913,11 @@
       const {d, cd, cu} = await modelModeReadAuthority();
       if (epoch !== modelModeEpoch) return false;
       modelModeOptions(cd.items || []);
-      if (d.mode === 'custom') {
-        if (cu && typeof cu.name === 'string' && cu.name) {
-          modelModeShowCustom('custom:' + cu.name, cd);
-        } else {
-          modelModeCustomPlaceholder();
-          modelModeConfirm('custom', '未选预设');
-        }
+      if (cu && typeof cu.name === 'string' && cu.name) {
+        modelModeShowCustom('custom:' + cu.name, cd);
+      } else if (d.mode === 'custom') {
+        modelModeCustomPlaceholder();
+        modelModeConfirm('custom', '未选预设');
       } else {
         modelModeConfirm(d.mode, null);
       }
@@ -3976,20 +3985,18 @@
     modelModeOptions([]);
     modelSelect.onchange = () => {
       const v = modelSelect.value;
-      if (v === 'custom') return;  // 未选预设占位不可切换
+      if (v === 'custom' || v === '__unverified') return;  // 占位不可提交
       modelModeSwitch(v);
     };
     try {
       const {d, cd, cu} = await modelModeReadAuthority();
       if (epoch !== modelModeEpoch) return;
       modelModeOptions(cd.items || []);
-      if (d.mode === 'custom') {
-        if (cu && typeof cu.name === 'string' && cu.name) {
-          modelModeShowCustom('custom:' + cu.name, cd);
-        } else {
-          modelModeCustomPlaceholder();
-          modelModeConfirm('custom', '未选预设');
-        }
+      if (cu && typeof cu.name === 'string' && cu.name) {
+        modelModeShowCustom('custom:' + cu.name, cd);
+      } else if (d.mode === 'custom') {
+        modelModeCustomPlaceholder();
+        modelModeConfirm('custom', '未选预设');
       } else {
         modelModeConfirm(d.mode, null);
       }
