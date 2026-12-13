@@ -48,6 +48,8 @@ class TrajectoryTest(unittest.TestCase):
         plan = JR.create_plan("测试", ["一步"])
         job = JR.create("一步", plan_id=plan["id"])
         for _ in range(3):
+            # fail_or_retry 只接受当前 running 执行；先合法 claim 再制造失败。
+            JR.start(job["id"])
             JR.fail_or_retry(job["id"], "坏掉", max_attempts=3)
         self.assertEqual("failed", JR.get(job["id"])["status"])
         self.assertEqual(3, JR.get(job["id"])["attempts"])

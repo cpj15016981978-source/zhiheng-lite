@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import closing
 from unittest import mock
 
 from pai import job_runner as J
@@ -735,6 +736,227 @@ class JobRunnerTest(unittest.TestCase):
                 "SELECT projection_state FROM instruction_audit WHERE audit_ref=?",
                 (ref,)).fetchone()[0]
         self.assertEqual(state, "sent")
+
+
+    def _claim(self, job_id):
+        """模拟 Worker 的原子领活：pending+approved -> running，并签发执行令牌。"""
+        with closing(J._conn()) as c, c:
+            token = J._claim_running(c, job_id)
+        self.assertTrue(token, "合法 pending 作业必须能领到执行令牌")
+        return token
+
+    def test_claim_issues_execution_token_atomically_once(self):
+        job = J.create("领活令牌")
+        J.approve(job["id"])
+        token = self._claim(job["id"])
+        row = J.get(job["id"])
+        self.assertEqual(row["status"], "running")
+        self.assertEqual(row["execution_token"], token)
+        # 第二次领同一条必须落空，且不覆盖当前执行令牌。
+        with closing(J._conn()) as c, c:
+            self.assertEqual(J._claim_running(c, job["id"]), "")
+        self.assertEqual(J.get(job["id"])["execution_token"], token)
+        # 未批准/不存在的作业也领不到。
+        other = J.create("未批准")
+        with closing(J._conn()) as c, c:
+            self.assertEqual(J._claim_running(c, other["id"]), "")
+        self.assertEqual(J.get(other["id"])["status"], "pending")
+
+    def test_finish_with_stale_or_empty_token_is_noop(self):
+        job = J.create("迟到完成")
+        J.approve(job["id"])
+        token = self._claim(job["id"])
+        for bad in ("wrong-token", "", "stale"):
+            after = J.finish(job["id"], "不应生效", token=bad)
+            self.assertEqual(after["status"], "running")
+        self.assertFalse(any(e["type"] == "finished" for e in J.events(job["id"])))
+        self.assertEqual(J.get(job["id"])["execution_token"], token)
+        # 当前执行令牌可以完成。
+        self.assertEqual(J.finish(job["id"], "完成", token=token)["status"], "done")
+        # 完成后的迟到回调只返回现状：不抛错、不重复写 finished。
+        again = J.finish(job["id"], "再来一次", token=token)
+        self.assertEqual(again["status"], "done")
+        self.assertEqual([e["type"] for e in J.events(job["id"])].count("finished"), 1)
+
+    def test_fail_or_retry_refuses_non_running_states(self):
+        pending = J.create("待执行")
+        out = J.fail_or_retry(pending["id"], "非法重试")
+        self.assertEqual(out["status"], "pending")
+        self.assertEqual(J.get(pending["id"])["attempts"], 0)
+        self.assertNotIn("retry", [e["type"] for e in J.events(pending["id"])])
+
+        waiting = J.create("等待中")
+        J.start(waiting["id"])
+        J.wait(waiting["id"], "等人")
+        self.assertEqual(J.fail_or_retry(waiting["id"], "非法重试")["status"], "waiting")
+        self.assertEqual(J.get(waiting["id"])["attempts"], 0)
+
+        done = J.create("已完成")
+        J.start(done["id"])
+        J.finish(done["id"], "ok")
+        self.assertEqual(J.fail_or_retry(done["id"], "迟到")["status"], "done")
+        self.assertEqual(J.get(done["id"])["attempts"], 0)
+        self.assertNotIn("retry", [e["type"] for e in J.events(done["id"])])
+
+    def test_stale_token_cannot_fail_current_execution_but_current_token_can(self):
+        plan = J.create_plan("租约失败", ["一步"])
+        job = J.create("一步", plan_id=plan["id"])
+        J.approve(job["id"])
+        token = self._claim(job["id"])
+        for bad in ("", "stale-token"):
+            out = J.fail_or_retry(job["id"], "陈旧失败", token=bad)
+            self.assertEqual(out["status"], "running")
+            self.assertEqual(J.get(job["id"])["attempts"], 0)
+        self.assertNotIn("retry", [e["type"] for e in J.events(job["id"])])
+        out = J.fail_or_retry(job["id"], "真实失败", token=token)
+        self.assertEqual(out["status"], "pending")
+        self.assertEqual(J.get(job["id"])["attempts"], 1)
+        self.assertEqual(J.get(job["id"])["execution_token"], "", "重试后旧租约必须释放")
+        self.assertEqual(J.get_plan(plan["id"])["status"], "running")
+
+    def test_genuine_failure_retries_then_fails_and_late_callback_cannot_escalate(self):
+        plan = J.create_plan("重试上限", ["一步"])
+        job = J.create("一步", plan_id=plan["id"])
+        J.approve(job["id"])
+        for expected in (1, 2):
+            token = self._claim(job["id"])
+            out = J.fail_or_retry(job["id"], "失败%d" % expected,
+                                  max_attempts=3, token=token)
+            self.assertEqual(out["status"], "pending")
+            self.assertEqual(J.get(job["id"])["attempts"], expected)
+        token = self._claim(job["id"])
+        out = J.fail_or_retry(job["id"], "最后一次", max_attempts=3, token=token)
+        self.assertEqual(out["status"], "failed")
+        self.assertEqual(J.get(job["id"])["attempts"], 3)
+        self.assertEqual(J.get_plan(plan["id"])["status"], "failed")
+        # 失败终态后的迟到回调不得再加尝试次数、不得改状态。
+        self.assertEqual(J.fail_or_retry(job["id"], "再来", token=token)["status"], "failed")
+        self.assertEqual(J.get(job["id"])["attempts"], 3)
+
+    def test_completed_job_and_plan_not_regressed_by_late_retry(self):
+        plan = J.create_plan("完成不回收", ["一步"])
+        job = J.create("一步", plan_id=plan["id"])
+        J.approve(job["id"])
+        token = self._claim(job["id"])
+        J.finish(job["id"], "结果", token=token)
+        self.assertEqual(J.get_plan(plan["id"])["status"], "succeeded")
+        for stale in (None, token, "stale-token"):
+            self.assertEqual(J.fail_or_retry(job["id"], "迟到失败", token=stale)["status"], "done")
+        self.assertEqual(J.get_plan(plan["id"])["status"], "succeeded")
+        self.assertNotIn("failed", [e["type"] for e in J.events(job["id"])])
+
+    def test_wait_releases_lease_and_resume_invalidates_old_completion(self):
+        job = J.create("暂停释放租约")
+        J.approve(job["id"])
+        token = self._claim(job["id"])
+        waiting = J.wait(job["id"], "等人")
+        self.assertEqual(waiting["status"], "waiting")
+        self.assertEqual(waiting["execution_token"], "", "暂停必须释放旧执行租约")
+        self.assertEqual(J.fail_or_retry(job["id"], "迟到", token=token)["status"], "waiting")
+        J.resume(job["id"], "继续")
+        # 恢复后的 running 不是旧执行：旧令牌既不能完成也不能判失败。
+        self.assertEqual(J.finish(job["id"], "旧回调", token=token)["status"], "running")
+        self.assertEqual(J.fail_or_retry(job["id"], "旧回调", token=token)["status"], "running")
+        self.assertEqual(J.get(job["id"])["attempts"], 0)
+
+    def test_schema_migration_only_runs_on_first_connection(self):
+        first = []
+        second = []
+        orig_connect = J.sqlite3.connect
+
+        def traced(target):
+            def connect(*a, **kw):
+                c = orig_connect(*a, **kw)
+                c.set_trace_callback(target.append)
+                return c
+            return connect
+
+        with mock.patch.object(J.sqlite3, "connect", traced(first)):
+            J.get("missing-first")
+        with mock.patch.object(J.sqlite3, "connect", traced(second)):
+            for _ in range(5):
+                J.get("missing")
+        self.assertTrue(any("create table" in x.lower() for x in first))
+        self.assertFalse(any("create table" in x.lower() or "alter table" in x.lower()
+                             for x in second), second[:10])
+
+
+class JobCallbackRaceTest(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = pathlib.Path(self.td.name) / "jobs.db"
+        self.env = mock.patch.dict(os.environ, {"PAI_JOB_RUNNER": "on"})
+        self.env.start()
+        self.p = mock.patch.object(J, "DB_PATH", self.db)
+        self.p.start()
+        self.data_dir = mock.patch.object(
+            PATHS, "DATA_DIR", pathlib.Path(self.td.name))
+        self.data_dir.start()
+
+    def tearDown(self):
+        self.data_dir.stop()
+        self.p.stop()
+        self.env.stop()
+        self.td.cleanup()
+
+    def test_stale_finish_cannot_overwrite_reclaimed_execution(self):
+        job = J.create("竞态", action_type="noop")
+        J.approve(job["id"])
+        with closing(J._conn()) as c, c:
+            c.execute("UPDATE jobs SET status='running', execution_token='A' WHERE id=?",
+                      (job["id"],))
+        entered = threading.Event()
+        release = threading.Event()
+        real_conn = J._conn
+
+        class Wrapped:
+            def __init__(self, db):
+                self.db = db
+
+            def execute(self, sql, params=()):
+                if threading.current_thread().name == "A" and                         sql.lstrip().upper().startswith("UPDATE JOBS SET STATUS"):
+                    entered.set()
+                    if not release.wait(5):
+                        raise TimeoutError("A not released")
+                return self.db.execute(sql, params)
+
+            def __enter__(self):
+                self.db.__enter__()
+                return self
+
+            def __exit__(self, *exc):
+                return self.db.__exit__(*exc)
+
+            def __getattr__(self, name):
+                return getattr(self.db, name)
+
+        def conn_for_thread():
+            db = real_conn()
+            return Wrapped(db) if threading.current_thread().name == "A" else db
+
+        result = {}
+
+        def run_a():
+            result["a"] = J.finish(job["id"], "A stale output", token="A")
+
+        with mock.patch.object(J, "_conn", side_effect=conn_for_thread):
+            t = threading.Thread(target=run_a, name="A", daemon=True)
+            t.start()
+            self.assertTrue(entered.wait(5), "A must reach the conditional update")
+            # B: old callback A has left its read/guard; reclaim token B and finish.
+            J.fail_or_retry(job["id"], "retry", token="A")
+            with closing(real_conn()) as c, c:
+                c.execute("UPDATE jobs SET status='running', execution_token='B' WHERE id=?",
+                          (job["id"],))
+            J.finish(job["id"], "B fresh output", token="B")
+            release.set()
+            t.join(5)
+        self.assertFalse(t.is_alive())
+        final = J.get(job["id"])
+        self.assertEqual(final["status"], "done")
+        self.assertEqual(final["result"], "B fresh output",
+                         "stale A must not overwrite current B execution")
+        self.assertEqual(result["a"]["status"], "done")
 
 
 if __name__ == "__main__":

@@ -13,6 +13,8 @@ import json
 import os
 import re
 import sqlite3
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 _SCHEMA = Path(__file__).with_name("schema.sql")
@@ -41,6 +43,7 @@ _TEXT_HOSTS = (
 )
 # 显式豁免：结构性列，不含用户叙述。守卫测试要求每一列都有归属。
 _EXEMPT_TEXT = {
+    ("outbox", "dedupe_key"): "稳定投递幂等键，不是用户原文，不参与 purge 展示；历史行保留",
     ("episodes", "ts"): "时间戳",
     ("episodes", "role"): "角色枚举",
     ("episodes", "session_id"): "会话标识",
@@ -188,6 +191,27 @@ def _alias_hit(query, text):
     return False
 
 
+def _alias_groups_for(query):
+    """query 侧命中的别名组；判据与 _alias_hit 严格一致，只是把查询侧先算一次。
+
+    _alias_hit 只会检查「组内任一词出现在 query」的组；把它过滤一次后，
+    逐条打分的兜底就只需再查 text 侧。query 为空/没有别名词 → 空元组。
+    """
+    if not query:
+        return ()
+    return tuple(group for group in _ALIAS_GROUPS if any(w in query for w in group))
+
+
+def _alias_text_hit(text, groups):
+    """在已确认 query 侧命中的别名组里，看 text 是否也命中（整词级别名兜底）。"""
+    if not text or not groups:
+        return False
+    for group in groups:
+        if any(w in text for w in group):
+            return True
+    return False
+
+
 _HALF_LIFE_DAYS = 365.0             # 新近半衰期：一年前≈等权，七年前≈1/16，但不为零
 _TYPE_PRIOR = {"fact": 1.0, "episode": 0.9}   # 蒸馏过的事实略优先于原始对话
 _WORD_RE = re.compile(r"[A-Za-z0-9_]+")
@@ -226,17 +250,25 @@ def _decay(ts, now_dt):
     return 0.5 ** (age_days / _HALF_LIFE_DAYS)
 
 
-def _score(query, text, ts, now_dt, prior):
+def _score(query, text, ts, now_dt, prior, *, q_tokens=None, alias_groups=None):
     """覆盖率打分：命中的查询 token 占全部查询 token 的比例，乘新近与类型系数。
 
     为什么不用旧的“每命中一次加 0.2”：那会让长文本天然占便宜、且总分能超过 1，
     两条记忆的相关性没法比。覆盖率 ∈ [0,1]，与文本长短无关。
+
+    q_tokens / alias_groups 是【可选】的查询侧预计算：recall() 对 1 万多条候选
+    逐条重复切同一个 query、重复扫别名组纯属浪费，一次算完再传进来即可。
+    省略时（workspace.score_of 直接调 _score）仍按原样现算，结果与传参路径
+    逐字节相同——单字退化为子串、整句短语、别名兜底这些分支一个都没动。
     """
-    q_tokens = set(_tokens(query))
+    if q_tokens is None:
+        q_tokens = set(_tokens(query))
     if not q_tokens or not text:
         return 0.0
     if query.strip() and query.strip() in text:
         return round(1.0 * prior * _decay(ts, now_dt), 6)   # 原文整句出现 = 最强信号
+    if alias_groups is None:
+        alias_groups = _alias_groups_for(query)
     content_tokens = set(_tokens(text))
     hit = 0
     for t in q_tokens:
@@ -246,7 +278,7 @@ def _score(query, text, ts, now_dt, prior):
             hit += 1
         elif any(alt in content_tokens for alt in _ALIAS.get(t, ())):
             hit += 1                              # 别名表：词面不同也算命中
-    if hit == 0 and _alias_hit(query, text):
+    if hit == 0 and _alias_text_hit(text, alias_groups):
         hit = 1
     cover = hit / len(q_tokens)
     if cover <= 0:
@@ -254,16 +286,195 @@ def _score(query, text, ts, now_dt, prior):
     return round(cover * prior * _decay(ts, now_dt), 6)
 
 
+def _outbox_columns(conn):
+    return {r[1] for r in conn.execute("PRAGMA table_info(outbox)")}
+
+
+class _MemoryLease:
+    """一次显式租约；嵌套退出只减深度，最外层才关闭并归还名额。"""
+    def __init__(self, mem, conn, root=None):
+        self.mem = mem
+        self.conn = conn
+        self.root = root or self
+        self.depth = 0
+        self._released = False
+        if root is None:
+            mem._register_lease(self)
+
+    def __enter__(self):
+        if self.root is self:
+            self.mem._local.lease = self
+        self.depth += 1
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.release()
+        return False
+
+    def release(self):
+        if self._released:
+            return
+        self._released = True
+        if self.root is not self:
+            self.root.depth = max(0, self.root.depth - 1)
+            return
+        self.root.depth = max(0, self.root.depth - 1)
+        if self.root.depth > 0:
+            return
+        if getattr(self.mem._local, "lease", None) is self:
+            self.mem._local.lease = None
+        self.mem._unregister_lease(self)
+        self.mem._close_owned_conn(self.conn)
+
+
 class Memory:
+    # 并发上下文上限；不靠全局锁串行生成，只限制同时打开的连接数。
+    MAX_CONNS = max(8, int(os.environ.get("PAI_MEMORY_MAX_CONNS", "8") or 8))
+
     def __init__(self, db_path):
         self.db_path = str(db_path)
         parent = os.path.dirname(self.db_path)
         if parent:
             os.makedirs(parent, exist_ok=True)
-        self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
-        self.conn.row_factory = sqlite3.Row
-        self.conn.executescript(_SCHEMA.read_text(encoding="utf-8"))
-        self.conn.commit()
+        self._local = threading.local()
+        self._conns = set()
+        self._conns_lock = threading.Lock()
+        self._schema_lock = threading.Lock()
+        self._conn_slots = threading.BoundedSemaphore(self.MAX_CONNS)
+        self._closed = False
+        self._active_leases = set()
+        self._pending_conns = set()
+        self._held_conns = {}
+        first = self._open_conn(init_schema=True)
+        self._claim_conn(first)
+        self._local.conn = first
+
+    def _open_conn(self, init_schema=False):
+        if self._closed:
+            raise sqlite3.ProgrammingError("Memory is closed")
+        if not self._conn_slots.acquire(timeout=5.0):
+            raise sqlite3.OperationalError("database is locked")
+        if self._closed:
+            self._conn_slots.release()
+            raise sqlite3.ProgrammingError("Memory is closed")
+        conn = None
+        try:
+            conn = sqlite3.connect(self.db_path, timeout=5.0, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            if init_schema:
+                with self._schema_lock:
+                    conn.executescript(_SCHEMA.read_text(encoding="utf-8"))
+                    self._ensure_outbox_schema(conn)
+            with self._conns_lock:
+                # close 与“登记/交付”在同一个锁边界内定序：
+                # close 先发生 -> 拒收这条未交付连接并只归还一次名额；
+                # 登记先发生 -> close 不提前关闭它，由持有线程收尾。
+                if self._closed:
+                    raise sqlite3.ProgrammingError("Memory is closed")
+                self._conns.add(conn)
+                self._pending_conns.add(conn)
+            return conn
+        except Exception:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            self._conn_slots.release()
+            raise
+
+    def _claim_conn(self, conn):
+        """隐式连接：pending->held 原子转移；close 已先发生则拒绝。"""
+        reject = False
+        with self._conns_lock:
+            if self._closed:
+                self._pending_conns.discard(conn)
+                self._conns.discard(conn)
+                reject = True
+            else:
+                self._pending_conns.discard(conn)
+                self._held_conns[conn] = threading.get_ident()
+        if reject:
+            self._close_rejected(conn)
+            raise sqlite3.ProgrammingError("Memory is closed")
+
+    def _register_lease(self, lease):
+        """显式连接：pending->active 原子转移；close 先发生则拒绝。"""
+        reject = False
+        with self._conns_lock:
+            if self._closed:
+                self._pending_conns.discard(lease.conn)
+                self._conns.discard(lease.conn)
+                reject = True
+            else:
+                self._pending_conns.discard(lease.conn)
+                self._active_leases.add(lease)
+        if reject:
+            self._close_rejected(lease.conn)
+            raise sqlite3.ProgrammingError("Memory is closed")
+
+    def _close_rejected(self, conn):
+        try:
+            conn.close()
+        finally:
+            self._conn_slots.release()
+
+    def _unregister_lease(self, lease):
+        with self._conns_lock:
+            self._active_leases.discard(lease)
+
+    def _close_owned_conn(self, conn):
+        with self._conns_lock:
+            if conn not in self._conns:
+                return
+            self._conns.discard(conn)
+            self._pending_conns.discard(conn)
+            self._held_conns.pop(conn, None)
+        try:
+            conn.close()
+        finally:
+            self._conn_slots.release()
+
+    def lease(self):
+        """显式短租约；嵌套共享连接，最外层退出才关闭。"""
+        active = getattr(self._local, "lease", None)
+        if active is not None:
+            return _MemoryLease(self, active.conn, root=active.root)
+        return _MemoryLease(self, self._open_conn())
+
+    def release_thread(self):
+        """结束当前执行上下文：释放活动租约和隐式线程连接。"""
+        lease = getattr(self._local, "lease", None)
+        if lease is not None:
+            # 活动根租约由持有者收尾；release() 只关最外层一次。
+            while lease is not None:
+                root = lease.root
+                root.release()
+                lease = getattr(self._local, "lease", None)
+                if lease is root:
+                    self._local.lease = None
+                    break
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            self._local.conn = None
+            self._close_owned_conn(conn)
+
+    @property
+    def active_connections(self):
+        with self._conns_lock:
+            return len(self._conns)
+
+    @property
+    def conn(self):
+        lease = getattr(self._local, "lease", None)
+        if lease is not None:
+            return lease.conn
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = self._open_conn()
+            self._claim_conn(conn)
+            self._local.conn = conn
+        return conn
 
     # ---- 写 ----
     def write_episode(self, role, content, session_id=None, source="user"):
@@ -317,20 +528,26 @@ class Memory:
         与 M6 调度器“传 now 而不是读系统时钟”同一规矩；编排层不用改。
         """
         q = (query or "").strip()
-        if not _tokens(q):
+        q_tokens = set(_tokens(q))
+        if not q_tokens:
             return []
+        # 查询侧只算一次：旧写法每打一条候选就重切一次 query、重扫一遍别名组，
+        # 1 万多条纯重复。预计算结果与逐条现算完全相同（见等价测试）。
+        alias_groups = _alias_groups_for(q)
         now_dt = _as_dt(now) or datetime.datetime.now()
         results = []
 
         # 全量候选：不切窗口。老记忆必须还能被看见，否则“它记不住”会永远治不好。
         for r in self.conn.execute("SELECT * FROM episodes ORDER BY id DESC"):
-            score = _score(q, r["content"], r["ts"], now_dt, _TYPE_PRIOR["episode"])
+            score = _score(q, r["content"], r["ts"], now_dt, _TYPE_PRIOR["episode"],
+                           q_tokens=q_tokens, alias_groups=alias_groups)
             if score > 0:
                 results.append({"item": {"type": "episode", **dict(r)}, "relevance": score})
 
         for r in self.conn.execute("SELECT * FROM facts"):
             text = f'{r["subject"]} {r["predicate"]} {r["object"]}'
-            score = _score(q, text, r["ts"], now_dt, _TYPE_PRIOR["fact"])
+            score = _score(q, text, r["ts"], now_dt, _TYPE_PRIOR["fact"],
+                           q_tokens=q_tokens, alias_groups=alias_groups)
             if score > 0:
                 results.append({"item": {"type": "fact", **dict(r)}, "relevance": score})
 
@@ -511,6 +728,28 @@ class Memory:
         )
         self.conn.commit()
         return cur.lastrowid
+
+    def push_outbox_once(self, message, trigger_id=None, channel="cli", dedupe_key=""):
+        """幂等写入：同一 dedupe_key 只产生一行；返回 (outbox_id, created)。
+
+        空 key 保持旧 push_outbox 行为。通知投递必须走这个入口；唯一索引是
+        实际写入边界的裁决，不是“写入前重查”的竞态窗口。
+        """
+        if not dedupe_key:
+            return self.push_outbox(message, trigger_id=trigger_id, channel=channel), True
+        with self.conn:
+            cur = self.conn.execute(
+                "INSERT OR IGNORE INTO outbox(ts,trigger_id,channel,message,is_read,dedupe_key) "
+                "VALUES(?,?,?,?,0,?)",
+                (_now(), trigger_id, channel, message, str(dedupe_key)),
+            )
+            if cur.rowcount == 1:
+                return int(cur.lastrowid), True
+            row = self.conn.execute(
+                "SELECT id FROM outbox WHERE dedupe_key=?", (str(dedupe_key),)).fetchone()
+            if row is None:
+                raise RuntimeError("dedupe row missing after INSERT OR IGNORE")
+            return int(row[0]), False
 
     def read_outbox(self, unread_only=False):
         q = "SELECT * FROM outbox" + (" WHERE is_read=0" if unread_only else "") + " ORDER BY id"
@@ -1006,4 +1245,35 @@ class Memory:
         return [dict(r) for r in rows]
 
     def close(self):
-        self.conn.close()
+        """停止新租约；空闲连接关闭，活动租约由持有线程收尾一次。"""
+        self._closed = True
+        self._local.conn = None
+        me = threading.get_ident()
+        with self._conns_lock:
+            active_conns = {lease.conn for lease in self._active_leases}
+            pending = set(self._pending_conns)
+            held_mine = [c for c, owner in self._held_conns.items() if owner == me]
+            idle_conns = [c for c in self._conns
+                          if c not in active_conns and c not in pending
+                          and c not in self._held_conns]
+            close_conns = idle_conns + held_mine
+        for conn in close_conns:
+            self._close_owned_conn(conn)
+
+    def _ensure_outbox_schema(self, conn=None):
+        """幂等升级 outbox；并发首开允许一方赢 ALTER，另一方命中 duplicate column。"""
+        conn = conn if conn is not None else self.conn
+        cols = _outbox_columns(conn)
+        if "dedupe_key" not in cols:
+            try:
+                conn.execute(
+                    "ALTER TABLE outbox ADD COLUMN dedupe_key TEXT NOT NULL DEFAULT ''")
+            except sqlite3.OperationalError as exc:
+                # 两个连接同时从“缺列”开始：输家看到 duplicate column 是成功，
+                # 不是迁移失败；其他错误仍向上抛。
+                if "duplicate column name" not in str(exc).lower():
+                    raise
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_outbox_dedupe "
+            "ON outbox(dedupe_key) WHERE dedupe_key <> ''")
+        conn.commit()

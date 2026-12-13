@@ -253,20 +253,56 @@ def run_backup():
     return BT.run()
 
 
-def run_due_reminders():
-    """每分钟检查主库 reminders；到点用本地模型执行并记录。"""
+def run_due_reminders(mem=None, now=None):
+    """兼容/手动入口：不再自带第二套提醒执行器，和 Web 线程共用 unified.run_due_once。
+
+    core batch item3：旧实现这里自己 due() -> Orchestrator.handle() -> mark_done，
+    Web 线程的 run_reminder_loop 也有一套；两边并行就会重复投递，且 5 元组被当
+    3 元组解包会直接抛错。现在后台唯一执行器是 Web 线程，本函数只保留为兼容/手动
+    入口：打开/复用收件箱后调用同一条 claim -> deliver 路径；提醒/定时报表的投递、
+    失败重试、不确定对账都在 unified 里统一收口。
+    """
     from pai import unified as U
-    for rid, name, prompt in U.due():
+    try:
+        if not U.due(now):
+            return {"ok": True, "mode": "claim-deliver", "claimed": 0, "delivered": 0,
+                    "failed": 0, "uncertain": 0, "items": [], "skipped": "no_due"}
+    except Exception:
+        pass  # 读不到到点表时继续走下面统一入口：它会给出明确失败而不是假成功
+    if mem is None and U.reminder_loop_active():
+        # 进程内 Web 轮询已经持有权威收件箱；这里的 cron 不另开 Memory，避免两个
+        # 执行器投到不同库，也避免无谓地每分钟建库。
+        return {"ok": True, "mode": "claim-deliver", "claimed": 0, "delivered": 0,
+                "failed": 0, "uncertain": 0, "items": [], "skipped": "web_loop_active"}
+    own = False
+    if mem is None:
         try:
             from pai.memory import Memory
             from pai.profile import db_path
-            from pai.orchestrator import Orchestrator
-            out = Orchestrator(Memory(str(db_path()))).handle(prompt, channel="reminder")
-            text = out.get("response") or ""
-            U.mark_done(rid)
-            print("[提醒 %s] %s" % (name, text[:120]))
+            mem = Memory(str(db_path()))
+            own = True
         except Exception as e:
-            print("[提醒 %s] 失败：%s: %s" % (name, type(e).__name__, e))
+            print("[提醒] 打不开收件箱：%s: %s" % (type(e).__name__, e))
+            return {"ok": False, "mode": "claim-deliver", "claimed": 0, "delivered": 0,
+                    "failed": 0, "uncertain": 0, "items": [],
+                    "error": "%s: %s" % (type(e).__name__, e)}
+    try:
+        out = U.run_due_once(mem, now=now, owner="job-worker")
+        for item in out.get("items") or []:
+            status = item.get("status")
+            if status == "delivered":
+                print("[提醒 %s] %s" % (item.get("name"),
+                                         str(item.get("message") or "")[:120]))
+            elif status in ("failed", "uncertain"):
+                print("[提醒 %s] %s：%s" % (item.get("name"), status,
+                                            str(item.get("error") or "")[:200]))
+        return out
+    finally:
+        if own:
+            try:
+                mem.close()
+            except Exception:
+                pass
 
 
 def start_scheduler():
@@ -287,6 +323,9 @@ def start_scheduler():
         sched.add_job(run_backup, "cron", hour=3, minute=0,
                       id="daily-backup", replace_existing=True,
                       coalesce=True, max_instances=1, misfire_grace_time=7200)
+        # 提醒后台唯一执行器是 Web 线程的 unified.run_reminder_loop（它持有正确的
+        # 收件箱 mem）。这个 cron 只是「Web 轮询没在跑」时的兜底触发器，内部同样
+        # 只走 unified 的 claim -> deliver，不会成为第二个执行器。
         sched.add_job(run_due_reminders, "cron", minute="*",
                       id="user-reminders", replace_existing=True,
                       coalesce=True, max_instances=1, misfire_grace_time=120)
@@ -393,11 +432,28 @@ def _validate_action_output(action_type, output):
     return encoded
 
 
+def _record_completion_metrics(job, out, elapsed_seconds):
+    """计时/成本属于旁路观测：任一步写失败都不得改变已完成的业务状态。"""
+    try:
+        JR.add_event(job["id"], "metrics", {"duration_ms": int(elapsed_seconds * 1000),
+                                            "cost": float((out or {}).get("cost") or 0)})
+    except Exception:
+        pass
+    try:
+        ROI.record(job_id=job["id"], workspace_id=job.get("workspace_id") or "",
+                   agent_id=job.get("agent_id") or "",
+                   estimated_minutes=job.get("roi_estimate_minutes") or 0,
+                   actual_seconds=elapsed_seconds, success=True, note="done")
+    except Exception:
+        pass
+
+
 def run_once(dry_run=True, job_id=None):
     if not JR.enabled():
         raise RuntimeError("PAI_JOB_RUNNER 未开启")
     if not enabled():
         raise RuntimeError("PAI_JOB_WORKER 未开启")
+    token = ""
     with closing(JR._conn()) as c, c:
         where = ("status='pending'" if dry_run else
                  "status='pending' AND approved=1 AND attempts < 3 "
@@ -417,12 +473,11 @@ def run_once(dry_run=True, job_id=None):
             # 试运行只看计划，不改作业状态、不消耗批准
             JR._add(c, job["id"], "dry_run", p)
             return {"ok": True, "claimed": 1, "mode": "dry-run", "job_id": job["id"], "plan": p}
-        # 原子领活，避免两个 worker 同时拿同一条
-        cur = c.execute("UPDATE jobs SET status='running', updated_at=? WHERE id=? AND status='pending' AND approved=1",
-                        (_now(), job["id"]))
-        if cur.rowcount != 1:
+        # 原子领活并签发本次执行令牌：既避免两个 worker 同抢一条，也避免旧执行回调改状态
+        token = JR._claim_running(c, job["id"])
+        if not token:
             return {"ok": True, "claimed": 0, "message": "被别的 worker 领走或未批准"}
-        JR._add(c, job["id"], "claimed", {"mode": "execute"})
+        JR._add(c, job["id"], "claimed", {"mode": "execute", "execution_token": token})
         JR._add(c, job["id"], "planned", p)
         plan_id = str(job.get("plan_id") or "").strip()
         if plan_id:
@@ -430,11 +485,12 @@ def run_once(dry_run=True, job_id=None):
             JR.sync_plan_state(plan_id, c)
     aid = str(job.get("agent_id") or "")
     if aid and not AR.allowed(aid, "job:claim"):
-        JR.fail(job["id"], "agent 无 job:claim 权限或已停用：%s" % aid)
+        JR.fail(job["id"], "agent 无 job:claim 权限或已停用：%s" % aid, token=token)
         return {"ok": False, "claimed": 1, "mode": "execute", "job_id": job["id"],
                 "error": "agent revoked or missing scope"}
     import time
     t0 = time.time()
+    out = None
     try:
         # 若上次动作已写入持久化检查点，恢复时只继续验证/收尾，不重复调用模型或动作。
         checkpoint = JR.action_checkpoint(job["id"])
@@ -490,22 +546,23 @@ def run_once(dry_run=True, job_id=None):
         JR.add_event(job["id"], "final_result_verified", {
             "sha256": hashlib.sha256(result_bytes).hexdigest(),
             "bytes": len(result_bytes), "verification_ok": True})
-        JR.finish(job["id"], result_json)
-        JR.add_event(job["id"], "metrics", {"duration_ms": int((time.time() - t0) * 1000),
-                                            "cost": float((out or {}).get("cost") or 0)})
+        # 业务完成只此一次；令牌保证只有当前这次执行能完成。
+        JR.finish(job["id"], result_json, token=token)
+    except Exception as e:
+        error = "%s: %s" % (type(e).__name__, e)
+        current = {}
         try:
-            ROI.record(job_id=job["id"], workspace_id=job.get("workspace_id") or "",
-                       agent_id=job.get("agent_id") or "",
-                       estimated_minutes=job.get("roi_estimate_minutes") or 0,
-                       actual_seconds=time.time() - t0, success=True, note="done")
+            current = JR.get(job["id"]) or {}
         except Exception:
             pass
-        return {"ok": True, "claimed": 1, "mode": "execute", "job_id": job["id"], "result": out}
-    except Exception as e:
-        JR.fail_or_retry(job["id"], "%s: %s" % (type(e).__name__, e))
+        if current.get("status") == "done":
+            # finish 已提交：其后的收尾/投影异常不得把完成态报告成失败，更不得回退。
+            _record_completion_metrics(job, out, time.time() - t0)
+            return {"ok": True, "claimed": 1, "mode": "execute", "job_id": job["id"],
+                    "result": out, "degraded": "post_completion_finalize_failed: " + error}
+        result = JR.fail_or_retry(job["id"], error, token=token)
         try:
-            cur = JR.get(job["id"]) or {}
-            if cur.get("status") == "failed":
+            if (result or {}).get("status") == "failed":
                 fail_dependents(job["id"], str(e))
         except Exception:
             pass
@@ -518,6 +575,9 @@ def run_once(dry_run=True, job_id=None):
             pass
         return {"ok": False, "claimed": 1, "mode": "execute", "job_id": job["id"],
                 "error": str(e)}
+    # 业务已完成：指标/成本是计时旁路，写失败只降级为缺指标，不改状态、不报失败。
+    _record_completion_metrics(job, out, time.time() - t0)
+    return {"ok": True, "claimed": 1, "mode": "execute", "job_id": job["id"], "result": out}
 
 
 def fail_dependents(job_id, reason=""):

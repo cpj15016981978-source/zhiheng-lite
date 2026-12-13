@@ -132,6 +132,8 @@ from pai import exec_guard as EG
 from pai import job_health as JH
 from pai import unified as UNI
 from pai import memory_layers as ML
+from pai import session_context as SESS
+from pai import generation_diag as GD
 from pai import backup_task as BT
 from pai import roi as ROI
 from pai import ws_backfill as WB
@@ -148,8 +150,242 @@ def _chat_concurrency():
 
 
 _GEN_LOCK = threading.BoundedSemaphore(_chat_concurrency())
+_SESSION_EPHEMERAL = {}
+_SESSION_EPHEMERAL_SEQ = {}
+_SESSION_EPHEMERAL_EPOCH = {}
+_SESSION_EPHEMERAL_LOCK = threading.Lock()
+_SESSION_RW = {}
+_SESSION_RW_LOCK = threading.Lock()
+
+
+class _SessionRW:
+    """同 session 的普通 /api/chat 写锁 vs 回退/追问读锁；回退之间仍并行。"""
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.readers = 0
+        self.writer = False
+        self.waiters = 0
+        self.pins = 0
+
+    def pin(self):
+        with self.cond:
+            self.pins += 1
+
+    def unpin(self):
+        with self.cond:
+            self.pins = max(0, self.pins - 1)
+            self.cond.notify_all()
+
+    def idle(self):
+        with self.cond:
+            return (self.readers == 0 and not self.writer
+                    and self.waiters == 0 and self.pins == 0)
+
+    def read_acquire(self):
+        with self.cond:
+            while self.writer:
+                self.waiters += 1
+                try:
+                    self.cond.wait()
+                finally:
+                    self.waiters -= 1
+            self.readers += 1
+
+    def read_release(self):
+        with self.cond:
+            self.readers -= 1
+            if self.readers == 0:
+                self.cond.notify_all()
+
+    def write_acquire(self):
+        with self.cond:
+            while self.writer or self.readers:
+                self.waiters += 1
+                try:
+                    self.cond.wait()
+                finally:
+                    self.waiters -= 1
+            self.writer = True
+
+    def write_release(self):
+        with self.cond:
+            self.writer = False
+            self.cond.notify_all()
+
+
+def _session_rw(profile, session_id):
+    prof, sid = _normalize_short_boundary(profile, session_id)
+    if prof is None:
+        return None
+    key = (prof, sid)
+    with _SESSION_RW_LOCK:
+        lock = _SESSION_RW.get(key)
+        if lock is None:
+            lock = _SESSION_RW[key] = _SessionRW()
+        lock.pin()
+        while len(_SESSION_RW) > SHORT_MAX_SESSIONS:
+            victim = next((k for k in _SESSION_RW
+                           if k != key and _SESSION_RW[k].idle()), None)
+            if victim is None:
+                # 全忙时不能为了上限替换/丢弃在用锁；允许短期超出，
+                # 等有空闲条目后下一次查找再回收。
+                break
+            _SESSION_RW.pop(victim, None)
+        return lock
+
+SHORT_MAX_PER_SESSION = 20
+SHORT_MAX_SESSIONS = 32
+SHORT_MAX_TOTAL_CHARS = 20000
 LOOPBACK = "127.0.0.1"
+
+
+def _normalize_short_boundary(profile, session_id):
+    """短期缓存边界：profile 与规范化 session 必须同时有效，否则不读不写。"""
+    if profile is None or session_id is None:
+        return None, None
+    try:
+        prof = PF.normalize(profile)
+    except Exception:
+        prof = None
+    sid = SESS.normalize_session_id(session_id)
+    if prof is None or sid is None:
+        return None, None
+    return prof, sid
+
+
+def _short_rows_chars(rows):
+    return sum(len(str(x.get("content") or "")) for x in rows or [])
+
+
+def _session_extra_turns(profile, session_id):
+    prof, sid = _normalize_short_boundary(profile, session_id)
+    if prof is None:
+        return []
+    with _SESSION_EPHEMERAL_LOCK:
+        return list(_SESSION_EPHEMERAL.get((prof, sid), []))
+
+
+def _short_anchor(prof, sid):
+    try:
+        mem_obj = globals().get("mem")
+        if mem_obj is not None:
+            row = mem_obj.conn.execute(
+                "SELECT COALESCE(MAX(id),0) FROM episodes WHERE session_id=?",
+                (sid,)).fetchone()
+            return int(row[0] or 0) if row else 0
+    except Exception:
+        pass
+    return 0
+
+
+def _reserve_short_turn(payload, profile=None):
+    """请求被接收时定序：返回 (profile, session, seq, anchor) 的轮次身份。"""
+    if profile is None:
+        return None
+    sid = SESS.payload_session_id(payload)
+    prof, sid = _normalize_short_boundary(profile, sid)
+    if prof is None:
+        return None
+    key = (prof, sid)
+    with _SESSION_EPHEMERAL_LOCK:
+        seq = int(_SESSION_EPHEMERAL_SEQ.get(key, 0)) + 1
+        _SESSION_EPHEMERAL_SEQ[key] = seq
+        epoch = _SESSION_EPHEMERAL_EPOCH.get(key)
+        if epoch is None:
+            epoch = uuid.uuid4().hex
+            _SESSION_EPHEMERAL_EPOCH[key] = epoch
+        # 元数据表也有上限：只保留最近 32 个会话的 seq/epoch/缓存。
+        while len(_SESSION_EPHEMERAL_EPOCH) > SHORT_MAX_SESSIONS:
+            old = next((k for k in _SESSION_EPHEMERAL_EPOCH if k != key), None)
+            if old is None:
+                break
+            _SESSION_EPHEMERAL_EPOCH.pop(old, None)
+            _SESSION_EPHEMERAL_SEQ.pop(old, None)
+            _SESSION_EPHEMERAL.pop(old, None)
+        anchor = _short_anchor(prof, sid)
+    return {"profile": prof, "sid": sid, "seq": seq, "anchor": anchor,
+            "gen": epoch}
+
+
+def _record_ephemeral_turn(payload, text, response, profile=None, reservation=None):
+    """remember:false 短期连续性：只在本进程 (profile, session) 下留两轮，不写库。
+
+    顺序在请求接收时由 reservation 固定；回包只补内容，不重新定序。
+    """
+    if profile is None:
+        return
+    sid = SESS.payload_session_id(payload)
+    prof, sid = _normalize_short_boundary(profile, sid)
+    response = str(response or "")
+    if prof is None or not response:
+        return
+    if reservation is None:
+        reservation = _reserve_short_turn(payload, profile)
+    if reservation is None:
+        return
+    key = (prof, sid)
+    seq = int(reservation.get("seq") or 0)
+    anchor = int(reservation.get("anchor") or 0)
+    with _SESSION_EPHEMERAL_LOCK:
+        # 会话已被淘汰/换代：迟到回包不得写进新一轮。
+        if str(reservation.get("gen") or "") != str(_SESSION_EPHEMERAL_EPOCH.get(key, "")):
+            return
+        rows = _SESSION_EPHEMERAL.pop(key, [])
+        rows.extend([{"role": "user", "content": str(text or ""),
+                      "anchor": anchor, "seq": seq},
+                     {"role": "ai", "content": response,
+                      "anchor": anchor, "seq": seq}])
+        # 先按请求序（同 seq 保持 user/ai）归并，再裁最旧完整轮次；
+        # 不能按回包完成 append 顺序裁，否则先发后完会错丢第二轮。
+        rows.sort(key=lambda r: (int(r.get("anchor") or 0),
+                                 int(r.get("seq") or 0),
+                                 0 if r.get("role") == "user" else 1))
+        del rows[:-SHORT_MAX_PER_SESSION]
+        _SESSION_EPHEMERAL[key] = rows
+        # FIFO 淘汰最旧会话，硬上限：会话数/总字符数；只有一个会话时裁最旧轮次。
+        while len(_SESSION_EPHEMERAL) > SHORT_MAX_SESSIONS:
+            old = next(iter(_SESSION_EPHEMERAL))
+            _SESSION_EPHEMERAL.pop(old)
+            _SESSION_EPHEMERAL_SEQ.pop(old, None)
+            _SESSION_EPHEMERAL_EPOCH.pop(old, None)
+        while _SESSION_EPHEMERAL:
+            total = sum(_short_rows_chars(v) for v in _SESSION_EPHEMERAL.values())
+            if total <= SHORT_MAX_TOTAL_CHARS:
+                break
+            if len(_SESSION_EPHEMERAL) > 1:
+                old = next(iter(_SESSION_EPHEMERAL))
+                _SESSION_EPHEMERAL.pop(old)
+                _SESSION_EPHEMERAL_SEQ.pop(old, None)
+                _SESSION_EPHEMERAL_EPOCH.pop(old, None)
+                continue
+            oldest = next(iter(_SESSION_EPHEMERAL))
+            rows = _SESSION_EPHEMERAL[oldest]
+            while rows and _short_rows_chars(rows) > SHORT_MAX_TOTAL_CHARS:
+                rows.pop(0)
+            break
 DEFAULT_PORT = 8753
+
+
+def _session_ctx_args(payload):
+    """三条生成路径共用的会话上下文参数（core batch item2，唯一住址）。
+
+    SSE 主回答（/api/events）、非流式回退（/api/chat, remember=false）、
+    生成中追问（同 /api/chat）都从这里拿同一份参数，避免各写各的：
+      · session_id：只认请求体里的明确字段；没给=None（不猜、不跨会话）。
+      · context_profile：当前 profile（profile 隔离靠库选择，这里只做边界登记）。
+      · context_budget：显式预算（条数/字数），默认值住 pai/session_context.py。
+    长期记忆开关仍由各路径既有的 ephemeral/remember 语义决定，这里不碰。
+    """
+    payload = payload if isinstance(payload, dict) else {}
+    try:
+        profile = PF.current()
+    except Exception:  # noqa: BLE001 profile 环境变量非法 = 没有可信边界
+        profile = None
+    return {"session_id": SESS.payload_session_id(payload),
+            "context_profile": profile,
+            "context_budget": dict(SESS.DEFAULT_BUDGET),
+            "extra_turns": _session_extra_turns(profile, SESS.payload_session_id(payload))}
+
 
 def _agentd_call(path, payload):
     if not AGENTD_TOKEN:
@@ -274,6 +510,141 @@ PAGES = {
 MAX_BODY = 64 * 1024          # 本机单人用；超限直接拒，免得一个烂请求吃掉内存
 
 mem = None                    # 单进程共享；模型生成由 _GEN_LOCK 串行
+
+
+class _ReminderRuntime:
+    """每个 webapp 实例自己的提醒线程/stop Event；不依赖可覆盖的全局引用。"""
+    def __init__(self, memory):
+        self.mem = memory
+        self.stop_event = threading.Event()
+        self.thread = threading.Thread(
+            target=self._run, daemon=True, name="pai-reminders")
+        self.stopped = False
+        self.on_exit = None
+
+    def start(self):
+        self.thread.start()
+
+    def _run(self):
+        try:
+            UNI.run_reminder_loop(self.mem, stop=self.stop_event)
+        finally:
+            try:
+                self.mem.release_thread()
+            except Exception:
+                pass
+            if self.on_exit is not None:
+                try:
+                    self.on_exit()
+                except Exception:
+                    pass
+
+    def stop_and_join(self, timeout=30):
+        self.stop_event.set()
+        if self.thread.is_alive():
+            self.thread.join(timeout)
+            if self.thread.is_alive():
+                raise RuntimeError(
+                    "reminder thread did not stop within %ss" % timeout)
+        self.stopped = True
+
+
+class _LifecycleHTTPServer(ThreadingHTTPServer):
+    """HTTP server 与提醒执行器同生共死；先保证停听，再报告提醒超时。"""
+    reminder = None
+    _reminder_timed_out = False
+
+    def __init__(self, *args, **kwargs):
+        self._deferred_lock = threading.Lock()
+        self._deferred_core = None
+        self._core_closed = False
+        self._reminder_exited = False
+        super().__init__(*args, **kwargs)
+
+    def attach_reminder(self, runtime):
+        # 重新挂载执行器时重置本实例的延迟清理握手状态（测试替换/重启）。
+        with self._deferred_lock:
+            self._deferred_core = None
+            self._core_closed = False
+            self._reminder_exited = False
+            self._reminder_timed_out = False
+        self.reminder = runtime
+        runtime.on_exit = self.close_deferred_core
+
+    def _stop_reminder(self, timeout=30):
+        if self.reminder is None or self.reminder.stopped:
+            return True
+        if not self.reminder.thread.is_alive():
+            self.reminder.stopped = True
+            return True
+        if self._reminder_timed_out:
+            # 已超时：第二次清理不再重复等待同一个卡点。
+            return False
+        try:
+            self.reminder.stop_and_join(timeout)
+            return True
+        except RuntimeError:
+            self._reminder_timed_out = True
+            return False
+
+    def defer_core(self, resources):
+        close_now = None
+        with self._deferred_lock:
+            if self._core_closed:
+                return
+            if self._reminder_exited:
+                self._core_closed = True
+                close_now = resources
+            else:
+                self._deferred_core = resources
+        if close_now is not None:
+            _close_core_resources(*close_now)
+
+    def close_deferred_core(self):
+        close_now = None
+        with self._deferred_lock:
+            self._reminder_exited = True
+            if self._core_closed:
+                return
+            if self._deferred_core is not None:
+                self._core_closed = True
+                close_now = self._deferred_core
+                self._deferred_core = None
+        if close_now is not None:
+            _close_core_resources(*close_now)
+
+    def close_listener_only(self):
+        super().server_close()
+
+    def shutdown(self, timeout=30):
+        # 先停接单/撤 listener，再等待提醒；等待期间不得再接受新请求。
+        listener_error = None
+        try:
+            super().shutdown()
+        except Exception as exc:
+            listener_error = exc
+        try:
+            super().server_close()
+        except Exception as exc:
+            listener_error = listener_error or exc
+        ok = self._stop_reminder(timeout)
+        if listener_error is not None:
+            raise listener_error
+        if not ok:
+            raise RuntimeError("reminder thread still alive after %.3fs; HTTP listener closed" % timeout)
+
+    def server_close(self, timeout=30):
+        # 直接入口同样先撤 listener，再处理提醒；监听错误不吞。
+        listener_error = None
+        try:
+            super().server_close()
+        except Exception as exc:
+            listener_error = exc
+        ok = self._stop_reminder(timeout)
+        if listener_error is not None:
+            raise listener_error
+        if not ok:
+            raise RuntimeError("reminder thread still alive after %.3fs; HTTP listener closed" % timeout)
 _collab_store = None
 
 
@@ -578,6 +949,17 @@ def _approval_ok(payload, kind):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def handle_one_request(self):
+        """每个 HTTP 请求线程结束前释放隐式/活动 Memory 租约，避免池泄漏。"""
+        try:
+            super().handle_one_request()
+        finally:
+            try:
+                if mem is not None:
+                    mem.release_thread()
+            except Exception:
+                pass
+
     try:
         _vp = Path(__file__).resolve().parent / "version.json"
         if not _vp.is_file():
@@ -1018,8 +1400,11 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/desktop/windows":
             self._send(200, DC.windows())
         elif self.path == "/api/continuity":
-            self._send(200, {"threads": CT.all_threads(PF.current()),
-                             "due": CT.due(PF.current())})
+            # 同一份列表既喂 threads 也喂 due：continuity.json 一次请求只读一次，
+            # 响应字节与旧写法（due 自己再读一遍）完全一致。
+            threads = CT.all_threads(PF.current())
+            self._send(200, {"threads": threads,
+                             "due": CT.due(PF.current(), threads=threads)})
         elif self.path == "/api/proactive":
             self._send(200, {"proposals": PA.proposals(PF.current()),
                              "ledger": PA.ledger(30)})
@@ -1241,7 +1626,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(raw.encode("utf-8"))
             self.wfile.flush()
 
-    def _sse_chat(self, text, model=None):
+    def _sse_chat(self, text, model=None, payload=None):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -1265,6 +1650,8 @@ class Handler(BaseHTTPRequestHandler):
             self._sse("delta", {"text": MT.answer()})
             self._sse("done", {"trace": {"meta": "capability"}})
             return
+        gid = GD.new_id()
+        GD.start(gid, "sse", model or "")
         self._sse_lock = threading.Lock()
         busy_stop = None
         ping_stop = None
@@ -1284,14 +1671,20 @@ class Handler(BaseHTTPRequestHandler):
             if OFF.enabled() or (os.environ.get("PAI_MODEL_PROVIDER") or "").lower() == "ollama":
                 self._sse("status", {"text": "本地模型准备中；冷启动可能 30–90 秒，之后会快很多"})
             chunks = []
+            first_token = [False]
             def emit(delta):
                 if delta:
+                    if not first_token[0]:
+                        first_token[0] = True
+                        GD.mark(gid, "first_token")
                     chunks.append(delta)
                     self._sse("delta", {"text": delta})
             def emit_reasoning(delta):
                 if delta:
                     self._sse("reasoning", {"text": delta})
+            GD.mark(gid, "slot_wait")
             with _GEN_LOCK:
+                GD.mark(gid, "slot_acquired")
                 extra = "\n\n".join(x for x in [
                     CR.prompt_block() if CR.enabled() else "",
                     _jarvis_rule(), _emotion_rule(text),
@@ -1299,7 +1692,9 @@ class Handler(BaseHTTPRequestHandler):
                     _relationship_rule(), _skill_rule(text)] if x)
                 out = orch.handle(text, channel="web", on_delta=emit,
                                   extra_rule=extra or None,
-                                  model=model or None, on_reasoning=emit_reasoning)
+                                  model=model or None, on_reasoning=emit_reasoning,
+                                  on_stage=lambda stage: GD.mark(gid, stage),
+                                  **_session_ctx_args(payload))
             if not chunks:
                 self._sse("delta", {"text": out.get("response") or ""})
             saved = UNI.save_code_blocks(out.get("response") or "")
@@ -1310,11 +1705,14 @@ class Handler(BaseHTTPRequestHandler):
             CT.auto_from_chat(text, out.get("response") or "", PF.current())
             MC.extract(text)
             SC.auto_semantic(text, out.get("response") or "", PF.current())
+            GD.mark(gid, "done")
             self._sse("done", {"trace": out.get("trace") or {}})
         except Exception as e:
+            GD.mark(gid, "error", error_type=type(e).__name__)
             self._sse("error", {"error": type(e).__name__,
                                 "detail": str(e)[:300]})
         finally:
+            GD.finish(gid)
             if ping_stop is not None:
                 ping_stop.set()
             if busy_stop is not None:
@@ -1469,7 +1867,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not text:
                     self._send(400, {"error": "没内容"})
                     return
-                self._sse_chat(text[:4000], model=payload.get("model") or None)
+                self._sse_chat(text[:4000], model=payload.get("model") or None,
+                               payload=payload)
                 return
             if self.path == "/api/collaborator/task":
                 try:
@@ -2244,15 +2643,49 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(200, blocked)
                     return
                 ephemeral = bool(payload.get("ephemeral")) or payload.get("remember") is False
+                short_reservation = (_reserve_short_turn(payload, PF.current())
+                                     if ephemeral else None)
                 model = str(payload.get("model") or "").strip() or None
                 extra = "\n\n".join(x for x in [
                     CR.prompt_block() if CR.enabled() else "",
                     _jarvis_rule(), _emotion_rule(text),
                     _memory_rule(text), _persona_rule(),
                     _relationship_rule(), _skill_rule(text)] if x)
-                with _GEN_LOCK:
-                    out = orch.handle(text, channel="web", extra_rule=extra or None,
-                                      ephemeral=ephemeral, model=model)
+                gid = GD.new_id()
+                GD.start(gid, "chat", model or "")
+                GD.mark(gid, "slot_wait")
+                rw = _session_rw(PF.current(), SESS.payload_session_id(payload))
+                acquired = False
+                try:
+                    if rw is not None:
+                        if ephemeral:
+                            rw.read_acquire()
+                        else:
+                            rw.write_acquire()
+                        acquired = True
+                    with _GEN_LOCK:
+                        GD.mark(gid, "slot_acquired")
+                        if short_reservation is not None:
+                            short_reservation["anchor"] = _short_anchor(
+                                short_reservation["profile"], short_reservation["sid"])
+                        out = orch.handle(text, channel="web", extra_rule=extra or None,
+                                          ephemeral=ephemeral, model=model,
+                                          on_stage=lambda stage: GD.mark(gid, stage),
+                                          **_session_ctx_args(payload))
+                finally:
+                    if rw is not None:
+                        if acquired:
+                            if ephemeral:
+                                rw.read_release()
+                            else:
+                                rw.write_release()
+                        rw.unpin()
+                GD.mark(gid, "first_token", mode="nonstream")
+                GD.finish(gid)
+                if ephemeral:
+                    _record_ephemeral_turn(payload, text, out.get("response"),
+                                           profile=PF.current(),
+                                           reservation=short_reservation)
                 saved = UNI.save_code_blocks(out.get("response") or "")
                 if saved:
                     out.setdefault("trace", {})["code_saved"] = saved
@@ -2270,6 +2703,9 @@ class Handler(BaseHTTPRequestHandler):
                 if M14.speaking_enabled():
                     M14.speak(out["response"])
                 self._send(200, {"response": out["response"], "trace": out["trace"]})
+                # 响应已发出，必须收口：否则会继续往下走到文件末尾的 404 分支，
+                # 对同一个连接再写一次错误响应（客户端已读走第一个响应后即断开）。
+                return
             if self.path == "/api/jobs/worker/dry-run":
                 try:
                     self._send(200, JW.run_once(dry_run=True))
@@ -2812,60 +3248,111 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
     _GEN_LOCK（有上限的 semaphore）保护，默认允许 1 个长分析 + 2 个连续对话，
     避免无限并发压垮本机 backend。
     """
-    httpd = ThreadingHTTPServer((LOOPBACK, port), Handler)
+    httpd = _LifecycleHTTPServer((LOOPBACK, port), Handler)
     httpd.daemon_threads = True
     ready = threading.Event()
+    serving = threading.Event()
+    cancel = threading.Event()
     failed = []
     path = str(db_path or DB)
 
+    state_lock = threading.Lock()
+
     def run():
         global mem, orch, tasks, skills, convs
+        local_mem = local_orch = local_tasks = local_skills = local_convs = None
         try:
-            mem = Memory(path)
-            orch = Orchestrator(mem)
-            tasks = TL.TaskLedger(Path(path).parent / "tasks.db")
-            skills = SL.SkillLibrary(PF.skills_dir(), include_builtin=True)
-            convs = CONV.ConversationStore(Path(path).parent / "conversations.db")
+            local_mem = Memory(path)
+            local_orch = Orchestrator(local_mem)
+            local_tasks = TL.TaskLedger(Path(path).parent / "tasks.db")
+            local_skills = SL.SkillLibrary(PF.skills_dir(), include_builtin=True)
+            local_convs = CONV.ConversationStore(Path(path).parent / "conversations.db")
             STARTUP_REPORT["core"] = {"ok": True}
         except Exception as e:
             STARTUP_REPORT["core"] = {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
             failed.append(e)
+            _close_core_resources(local_mem, local_tasks, local_convs)
             ready.set()
             return
-        ready.set()
+        # 取消判定与模块全局发布必须在同一锁边界：超时的 B 不得覆盖 A。
+        with state_lock:
+            if cancel.is_set():
+                _close_core_resources(local_mem, local_tasks, local_convs)
+                ready.set()
+                return
+            mem, orch, tasks, skills, convs = (local_mem, local_orch, local_tasks,
+                                               local_skills, local_convs)
+            ready.set()
+        if cancel.is_set():
+            _close_core_resources(local_mem, local_tasks, local_convs)
+            return
+        serving.set()
         try:
             httpd.serve_forever()
+        except OSError:
+            # rollback/直接 server_close 时 selector 会因 socket 已关而报错；
+            # 这是关停路径，不改变启动失败的原异常。
+            pass
         finally:
-            httpd.server_close()
-            mem.close()
-            if tasks is not None:
-                tasks.close()
-            if convs is not None:
-                convs.close()
+            # 服务线程先归还它自己的隐式连接；迟到/超时的 core 交接
+            # 才不会再跨线程持有这条连接。
+            if local_mem is not None:
+                try:
+                    local_mem.release_thread()
+                except Exception:
+                    pass
+            try:
+                httpd.close_listener_only()
+            except Exception:
+                pass
+            current = getattr(httpd, "reminder", None)
+            if current is not None and not current.stopped:
+                httpd.defer_core((local_mem, local_tasks, local_convs))
+            else:
+                _close_core_resources(local_mem, local_tasks, local_convs)
 
     thread = threading.Thread(target=run, daemon=True, name="pai-webapp")
     thread.start()
     if not ready.wait(ready_timeout):
-        raise RuntimeError("本机界面启动超时（记忆库可能被别的进程占着）")
-    if failed:
-        raise failed[0]
-    _startup_step("jobs", lambda: JW.start_background(interval=60, dry_run=False))
-    _startup_step("audit_projection", JR.start_audit_projection)
-    _startup_step("reminders", lambda: threading.Thread(
-        target=UNI.run_reminder_loop, args=(mem,), daemon=True, name="pai-reminders").start())
-    _startup_step("proactive", lambda: threading.Thread(
-        target=PA.run_background, args=(None, 300, PF.current()), daemon=True,
-        name="pai-proactive").start())
-    def _memory_loop():
-        import time
-        while True:
+        # 撤下监听并通知未完成的初始化取消；不等待未进入 serve_forever 的线程。
+        with state_lock:
+            cancel.set()
             try:
-                mem.dedupe()
+                httpd.server_close()
             except Exception:
                 pass
-            time.sleep(3600)
-    _startup_step("memory_loop", lambda: threading.Thread(
-        target=_memory_loop, daemon=True, name="pai-memory").start())
+        raise RuntimeError("本机界面启动超时（记忆库可能被别的进程占着）")
+    if failed:
+        # core 装配失败：HTTP 线程已返回，关闭监听 socket，不遗留端口。
+        try:
+            httpd.server_close()
+        except Exception:
+            pass
+        raise failed[0]
+    reminder = None
+    try:
+        _startup_step("jobs", lambda: JW.start_background(interval=60, dry_run=False))
+        _startup_step("audit_projection", JR.start_audit_projection)
+        reminder = _ReminderRuntime(mem)
+        httpd.attach_reminder(reminder)
+        reminder.start()
+        _startup_step("proactive", lambda: threading.Thread(
+            target=PA.run_background, args=(None, 300, PF.current()), daemon=True,
+            name="pai-proactive").start())
+        def _memory_loop():
+            import time
+            while True:
+                try:
+                    mem.dedupe()
+                except Exception:
+                    pass
+                time.sleep(3600)
+        _startup_step("memory_loop", lambda: threading.Thread(
+            target=_memory_loop, daemon=True, name="pai-memory").start())
+    except Exception:
+        # 只回收本次启动已取得的 HTTP/提醒资源，异常原样抛回。
+        _rollback_start(httpd, thread, serving, reminder)
+        raise
     if not quiet:
         # flush：双击打开时这行"已启动"必须马上出现，否则用户以为没反应。
         # 输出被重定向时 stdout 是块缓冲，不 flush 就会一直卡在缓冲区里。
@@ -2875,15 +3362,55 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
     return httpd, thread
 
 
+def _close_core_resources(mem_obj, tasks_obj, convs_obj):
+    """只关闭本次启动已取得的资源；清理失败不掩盖启动超时原错误。"""
+    for obj in (mem_obj, tasks_obj, convs_obj):
+        if obj is not None:
+            try:
+                obj.close()
+            except Exception:
+                pass
+
+
+def _rollback_start(httpd, thread, serving, reminder):
+    """启动中途失败：停/join 本实例提醒与 HTTP，不碰其他实例。"""
+    try:
+        if reminder is not None:
+            if reminder.thread.is_alive():
+                reminder.stop_and_join(timeout=5)
+            else:
+                reminder.stopped = True
+        # 直接关 socket；不调用 shutdown()，避免 serve_forever 尚未进入时死锁。
+        httpd.server_close()
+        if thread.is_alive():
+            thread.join(5)
+        try:
+            httpd.server_close()
+        except Exception:
+            pass
+    except Exception:
+        # 保持原始启动异常；best-effort 关闭，不把它替换成清理异常。
+        try:
+            httpd.server_close()
+        except Exception:
+            pass
+
+
 def stop(httpd, thread=None):
-    """关停。连接由服务线程自己在 finally 里关——主线程去 close 就是跨线程用 sqlite。"""
+    """关停。超时也先释放 listener；提醒未停妥记录后返回 False。"""
+    ok = True
+    try:
+        httpd.shutdown()
+    except RuntimeError as exc:
+        ok = False
+        STARTUP_REPORT["reminder_shutdown"] = {"ok": False, "error": str(exc)}
     try:
         JR.stop_audit_projection()
     except Exception:
         pass
-    httpd.shutdown()
     if thread is not None:
         thread.join(5)
+    return ok
 
 
 def serve(port=DEFAULT_PORT, db_path=None, quiet=False, open_browser=True):
