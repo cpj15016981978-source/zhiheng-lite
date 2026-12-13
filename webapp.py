@@ -520,6 +520,7 @@ class _ReminderRuntime:
         self.thread = threading.Thread(
             target=self._run, daemon=True, name="pai-reminders")
         self.stopped = False
+        self.on_exit = None
 
     def start(self):
         self.thread.start()
@@ -532,6 +533,11 @@ class _ReminderRuntime:
                 self.mem.release_thread()
             except Exception:
                 pass
+            if self.on_exit is not None:
+                try:
+                    self.on_exit()
+                except Exception:
+                    pass
 
     def stop_and_join(self, timeout=30):
         self.stop_event.set()
@@ -544,23 +550,63 @@ class _ReminderRuntime:
 
 
 class _LifecycleHTTPServer(ThreadingHTTPServer):
-    """HTTP server 与提醒执行器同生共死；直接 shutdown/server_close 也清理。"""
+    """HTTP server 与提醒执行器同生共死；先保证停听，再报告提醒超时。"""
     reminder = None
+    _reminder_timed_out = False
+    _deferred_core = None
+    _core_closed = False
 
     def attach_reminder(self, runtime):
         self.reminder = runtime
+        runtime.on_exit = self.close_deferred_core
 
-    def stop_reminder(self, timeout=30):
-        if self.reminder is not None and not self.reminder.stopped:
+    def _stop_reminder(self, timeout=30):
+        if self.reminder is None or self.reminder.stopped:
+            return True
+        if not self.reminder.thread.is_alive():
+            self.reminder.stopped = True
+            return True
+        if self._reminder_timed_out:
+            # 已超时：第二次清理不再重复等待同一个卡点。
+            return False
+        try:
             self.reminder.stop_and_join(timeout)
+            return True
+        except RuntimeError:
+            self._reminder_timed_out = True
+            return False
 
-    def shutdown(self):
-        self.stop_reminder()
+    def defer_core(self, resources):
+        self._deferred_core = resources
+
+    def close_deferred_core(self):
+        if self._core_closed or not self._deferred_core:
+            return
+        self._core_closed = True
+        mem_obj, tasks_obj, convs_obj = self._deferred_core
+        self._deferred_core = None
+        _close_core_resources(mem_obj, tasks_obj, convs_obj)
+
+    def shutdown(self, timeout=30):
+        ok = self._stop_reminder(timeout)
         super().shutdown()
+        # 超时也必须先释放监听；否则端口会被遗留。
+        try:
+            super().server_close()
+        except Exception:
+            pass
+        if not ok:
+            raise RuntimeError("reminder thread still alive after %.3fs; HTTP listener closed" % timeout)
 
-    def server_close(self):
-        self.stop_reminder()
-        super().server_close()
+    def server_close(self, timeout=30):
+        # 直接入口：先撤 listener，再处理提醒；第二次调用不重复等待。
+        try:
+            super().server_close()
+        except Exception:
+            pass
+        if self._stop_reminder(timeout):
+            return
+        raise RuntimeError("reminder thread still alive after %.3fs; HTTP listener closed" % timeout)
 _collab_store = None
 
 
@@ -3210,8 +3256,15 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
             # 这是关停路径，不改变启动失败的原异常。
             pass
         finally:
-            httpd.server_close()
-            _close_core_resources(local_mem, local_tasks, local_convs)
+            try:
+                httpd.server_close()
+            except Exception:
+                pass
+            current = getattr(httpd, "reminder", None)
+            if current is not None and not current.stopped:
+                httpd.defer_core((local_mem, local_tasks, local_convs))
+            else:
+                _close_core_resources(local_mem, local_tasks, local_convs)
 
     thread = threading.Thread(target=run, daemon=True, name="pai-webapp")
     thread.start()
@@ -3299,14 +3352,20 @@ def _rollback_start(httpd, thread, serving, reminder):
 
 
 def stop(httpd, thread=None):
-    """关停。httpd.shutdown() 会先停本实例提醒线程，再停 server。"""
+    """关停。超时也先释放 listener；提醒未停妥记录后返回 False。"""
+    ok = True
+    try:
+        httpd.shutdown()
+    except RuntimeError as exc:
+        ok = False
+        STARTUP_REPORT["reminder_shutdown"] = {"ok": False, "error": str(exc)}
     try:
         JR.stop_audit_projection()
     except Exception:
         pass
-    httpd.shutdown()
     if thread is not None:
         thread.join(5)
+    return ok
 
 
 def serve(port=DEFAULT_PORT, db_path=None, quiet=False, open_browser=True):

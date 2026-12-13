@@ -717,6 +717,42 @@ class WebappSessionPathsTest(unittest.TestCase):
                              if t is not getattr(a_httpd.reminder, "thread", None)),
                          "迟到线程不得启动提醒")
 
+    def test_shutdown_timeout_closes_listener_and_defers_core(self):
+        # 停掉本测试 setUp 的正常提醒线程，换成 Event 卡住的替身
+        old = self.httpd.reminder
+        old.stop_and_join(5)
+        entered = threading.Event(); release = threading.Event()
+        class FakeMem:
+            def release_thread(self): pass
+        def fake_loop(mem_obj, stop=None):
+            entered.set()
+            release.wait(5)
+        with mock.patch.object(webapp.UNI, "run_reminder_loop", side_effect=fake_loop):
+            rt = webapp._ReminderRuntime(FakeMem())
+            self.httpd.attach_reminder(rt)
+            rt.start()
+            self.assertTrue(entered.wait(5))
+            t0 = time.monotonic()
+            with self.assertRaises(RuntimeError):
+                self.httpd.shutdown(timeout=0.05)
+            self.assertLess(time.monotonic() - t0, 2, "不得无限等待卡点")
+        # 超时必须已撤 listener / 不再接新请求
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        probe.settimeout(1)
+        try:
+            rc = probe.connect_ex(("127.0.0.1", self.port))
+        finally:
+            probe.close()
+        self.assertNotEqual(rc, 0, "超时后端口必须已释放")
+        self.assertTrue(rt.thread.is_alive(), "替身提醒线程应仍未退出")
+        self.assertFalse(webapp.mem._closed, "不得提前关闭仍在用的 Memory")
+        # 解除替身卡点后，线程最终退出，延迟 core 清理完成
+        release.set(); rt.thread.join(5)
+        self.assertFalse(rt.thread.is_alive())
+        self.assertTrue(webapp.mem._closed, "替身退出后应完成延迟 core 清理")
+        # 第二次清理不重复等同一卡点（已停，正常返回）
+        self.httpd.shutdown(timeout=0.05)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
