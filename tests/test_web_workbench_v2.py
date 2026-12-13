@@ -169,5 +169,39 @@ global.setTimeout = () => 0;
         self.assertNotIn("task-item\" +", self.text)
 
 
+    _model_harness_prologue = "\nconst els = {};\nfunction el(id) { if (!els[id]) els[id] = {textContent: '', title: '', innerHTML: '', classList: {remove(){}, add(){}}}; return els[id]; }\nconst modelSelect = {\n  options: [], selectedIndex: 0, disabled: false, onchange: null,\n  get value() { return this.options[this.selectedIndex] ? this.options[this.selectedIndex].value : ''; },\n  set value(v) { const i = this.options.findIndex(o => o.value === v); if (i >= 0) this.selectedIndex = i; },\n  set innerHTML(v) { if (v === '') { this.options.length = 0; this.selectedIndex = 0; } },\n  appendChild(o) { this.options.push(o); if (this.options.length === 1) this.selectedIndex = 0; }\n};\nconst modelMeta = el('modelMeta');\nconst modePill = el('modePill');\nconst modelMenu = el('modelMenu');\nfunction $(sel) { return sel === '#modelMeta' ? modelMeta : sel === '#modelModePill' ? modePill : el(String(sel).replace(/^#/, '')); }\nglobal.document = {createElement: () => ({}), querySelector: () => null};\nglobal.toast = (t) => { toasts.push(String(t)); };\nlet backendMode = 'balanced';\nlet postQueue = [];\nlet getModeCalls = 0;\nlet modeGetFail = false;\nlet holdModeGet = false;\nlet modeGetHolds = [];\nlet toasts = [];\nfunction resp(status, payload) {\n  return {status, ok: status >= 200 && status < 300, json: async () => payload || {}};\n}\nglobal.fetch = async (url, opts) => {\n  url = String(url); opts = opts || {};\n  if (url === '/api/settings/model_mode' && !opts.method) {\n    getModeCalls += 1;\n    if (modeGetFail) throw new Error('readback timeout');\n    if (holdModeGet) return new Promise(resolve => modeGetHolds.push(() => resolve(resp(200, {mode: backendMode}))));\n    return resp(200, {mode: backendMode});\n  }\n  if (url === '/api/custom_models') return resp(200, {items: []});\n  if (url === '/api/settings/custom_model' && !opts.method) return resp(200, {name: ''});\n  if (url === '/api/settings/model_mode' && opts.method === 'POST') {\n    return new Promise((resolve, reject) => postQueue.push({resolve, reject, body: opts.body}));\n  }\n  return resp(200, {});\n};\nconst flush = () => new Promise(r => setTimeout(r, 0));\n"
+    _model_harness_epilogue = "\n(async () => {\n  await loadScenarios(); await flush(); await flush();\n  const out = {initial: modelMeta.textContent, options: modelSelect.options.map(o => o.value)};\n\n  // Initial read interleaving: a stale load must not overwrite a newer switch.\n  holdModeGet = true;\n  const staleLoad = loadScenarios();\n  await flush();\n  modelSelect.value = 'cloud'; modelSelect.onchange(); await flush();\n  backendMode = 'cloud';\n  postQueue.shift().resolve(resp(200, {ok: true, mode: 'cloud'})); await flush();\n  holdModeGet = false;\n  backendMode = 'low';\n  modeGetHolds.shift()(); await staleLoad; await flush();\n  out.staleInitial = {meta: modelMeta.textContent, value: modelSelect.value};\n\n  // Race: cloud then low. Only the latest low may win; a late cloud response\n  // must not leave backendMode=cloud after low was confirmed.\n  modelSelect.value = 'cloud'; modelSelect.onchange();\n  modelSelect.value = 'low'; modelSelect.onchange();\n  await flush();\n  out.pending_after_two = postQueue.length;\n  const q = postQueue.splice(0);\n  if (q.length >= 2) {\n    // parent-style concurrent handlers: resolve low first, then stale cloud\n    backendMode = 'low'; q[1].resolve(resp(200, {ok: true, mode: 'low'})); await flush();\n    backendMode = 'cloud'; q[0].resolve(resp(200, {ok: true, mode: 'cloud'})); await flush();\n  } else {\n    backendMode = 'cloud'; q[0].resolve(resp(200, {ok: true, mode: 'cloud'})); await flush(); await flush();\n    const q2 = postQueue.splice(0);\n    if (q2.length) { backendMode = 'low'; q2[0].resolve(resp(200, {ok: true, mode: 'low'})); await flush(); }\n  }\n  out.race = {backendMode, meta: modelMeta.textContent, pill: modePill.textContent, posts: postQueue.length};\n\n  // Explicit failure: POST 500 must read back authoritative mode.\n  await loadScenarios(); await flush();\n  const getBefore = getModeCalls;\n  modelSelect.value = 'cloud'; modelSelect.onchange(); await flush();\n  const bad = postQueue.shift();\n  backendMode = 'balanced';\n  bad.resolve(resp(500, {ok: false, error: 'switch rejected'})); await flush(); await flush();\n  out.failure = {meta: modelMeta.textContent, reads: getModeCalls - getBefore,\n                 toast: toasts.slice(-1)[0] || ''};\n\n  // Uncertain reply: POST throws + readback throws -> unverified, no retry.\n  await loadScenarios(); await flush();\n  const postsBefore = postQueue.length;\n  modelSelect.value = 'hybrid'; modelSelect.onchange(); await flush();\n  const uncertainReq = postQueue.shift();\n  modeGetFail = true;\n  uncertainReq.reject(new Error('timeout')); await flush(); await flush();\n  modeGetFail = false;\n  out.uncertain = {meta: modelMeta.textContent, posts: postQueue.length - postsBefore,\n                   toast: toasts.slice(-1)[0] || ''};\n  console.log('@@MODEL@@' + JSON.stringify(out));\n})().catch(e => { console.error(e && e.stack || e); process.exit(1); });\n"
+
+    def test_model_mode_switch_serialized_and_nonconfirmed_never_wins(self):
+        text = self.text
+        start = text.index("  const SCENARIOS = [")
+        end = text.index("  loadScenarios();", start) + len("  loadScenarios();")
+        block = text[start:end]
+        harness = self._model_harness_prologue + block + self._model_harness_epilogue
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False,
+                                         encoding="utf-8") as f:
+            f.write(harness)
+            path = f.name
+        try:
+            proc = subprocess.run([NODE, path], capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", timeout=20)
+        finally:
+            pathlib.Path(path).unlink(missing_ok=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        line = [x for x in proc.stdout.splitlines() if x.startswith("@@MODEL@@")]
+        self.assertEqual(len(line), 1, proc.stdout + proc.stderr)
+        out = json.loads(line[0][len("@@MODEL@@"):])
+        self.assertEqual(out["initial"], "本地增强")
+        self.assertEqual(out["staleInitial"]["meta"], "API 模式", out)
+        self.assertEqual(out["staleInitial"]["value"], "cloud", out)
+        self.assertEqual(out["race"]["backendMode"], "low", out)
+        self.assertEqual(out["race"]["meta"], "免费本地", out)
+        self.assertIn("切换失败", out["failure"]["toast"])
+        self.assertGreater(out["failure"]["reads"], 0, out)
+        self.assertEqual(out["failure"]["meta"], "本地增强", out)
+        self.assertEqual(out["uncertain"]["meta"], "模型未验证", out)
+        self.assertEqual(out["uncertain"]["posts"], 0, out)
+
+
 if __name__ == "__main__":
     unittest.main()
