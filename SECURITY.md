@@ -26,9 +26,17 @@ webapp   -> local Ollama / configured API providers
 webapp   -> MCP/desktop/browser tools only after approval
 ```
 
-- The HTTP server binds loopback by default.
+- The HTTP server binds loopback by default. The unauthenticated
+  `/api/health` readiness response contains only liveness and database availability,
+  not paths, provider details, or startup diagnostics.
+- Local `/v1` model and status metadata require a Bearer credential. Chat
+  completion requires one by default; the explicit legacy chat opt-out does
+  not apply to metadata. Missing key material fails closed.
 - Approval-sensitive endpoints require a same-origin page request plus a
-  per-process UI nonce.
+  per-process UI nonce. The desktop shell supplies it only to its own WebView
+  origin; normal HTTP HTML does not serialize it. Explicit insecure development
+  mode is for browser tests, not desktop or production. External-browser
+  fallback does not grant the native shell's approval capability.
 - High-risk actions require an approval token; token plaintext is not written to
   `approval_pending.json`.
 - API keys are stored with Windows DPAPI; they are never returned by the

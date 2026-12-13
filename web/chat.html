@@ -3913,6 +3913,7 @@
       modelSelect.value = modelModeConfirmed.value;
     }
     modelMeta.textContent = label;
+    modelMeta.title = '已确认模型：' + label;
     modePill.textContent = '月白 · ' + label;
   }
   function modelModeConfirm(value, label) {
@@ -3932,6 +3933,7 @@
       modelSelect.value = '__unverified';
     }
     modelMeta.textContent = '模型未验证';
+    modelMeta.title = '模型状态未验证';
     modePill.textContent = '月白 · 模型未验证';
   }
   async function modelModeReadAuthority() {
@@ -4096,10 +4098,6 @@
       b.title = '离线模式：查本机记忆';
     }
   }).catch(() => {});
-
-  fetch('/api/health').then(r => r.json()).then(d => {
-    modelMeta.title = '后端模型：' + (d.model || 'mock') + '；以当前选择器为准';
-  }).catch(() => { modelMeta.title = '后端未连接；模型状态未验证'; });
 
   renderAll();
   pullServer();

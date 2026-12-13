@@ -441,10 +441,16 @@
     try {
       const h = await api("/api/health");
       state.health = h;
-      $("h-model").textContent = h.model || "—";
       $("h-db").textContent = h.db_exists ? "可用" : "缺失";
-      $("h-db").title = h.db || "";
-      $("model").textContent = "模型：" + (h.model || "—");
+      $("h-db").title = "";
+      api("/api/model").then((m) => {
+        const provider = m.provider || "—";
+        $("h-model").textContent = provider;
+        $("model").textContent = "模型：" + provider;
+      }).catch(() => {
+        $("h-model").textContent = "—";
+        $("model").textContent = "模型：—";
+      });
       $("dot").className = "dot on";
       $("conn").textContent = "本机";
       try {

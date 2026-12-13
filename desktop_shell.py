@@ -136,10 +136,11 @@ class Shell:
         if not self.window:
             return
         js = (
-            "try{window.__DSH_NONCE__=%r;localStorage.setItem('luwu_theme',%r);"
+            "(function(){try{if(window.location.origin!==%r)return;window.__DSH_NONCE__=%r;localStorage.setItem('luwu_theme',%r);"
             "document.documentElement.dataset.theme=%r;"
-            "document.body.style.zoom=%r;}catch(e){}"
-            % (self.nonce, self.theme, self.theme, "0.9" if self.compact else "1")
+            "document.body.style.zoom=%r;}catch(e){}})();"
+            % ("http://%s:%d" % (HOST, self.port), self.nonce, self.theme, self.theme,
+               "0.9" if self.compact else "1")
         )
         try:
             self.window.evaluate_js(js)

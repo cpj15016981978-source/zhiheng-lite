@@ -409,12 +409,6 @@ def _agentd_call(path, payload):
 AGENTD_URL = os.environ.get("PAI_AGENTD_URL", "http://127.0.0.1:8766")
 
 
-def _agentd_available():
-    try:
-        with urllib.request.urlopen(AGENTD_URL.rstrip("/") + "/health", timeout=0.5) as r:
-            return r.status == 200
-    except Exception:
-        return False
 GATED_PREFIXES = (
     "/api/approval", "/api/approvals", "/api/files/", "/api/plans/",
     "/api/inbox/", "/api/tools/", "/api/qwen_agent/", "/api/providers",
@@ -1014,6 +1008,17 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _require_local_api_key(self):
+        key = _local_api_key()
+        if not key:
+            self._send(503, {"error": {"message": "local api key unavailable", "type": "server_error"}})
+            return False
+        auth = self.headers.get("Authorization", "")
+        if not hmac.compare_digest(auth.encode("utf-8"), ("Bearer " + key).encode("utf-8")):
+            self._send(401, {"error": {"message": "invalid api key", "type": "authentication_error"}})
+            return False
+        return True
+
     def _html(self, body):
         try:
             script = (
@@ -1023,7 +1028,7 @@ class Handler(BaseHTTPRequestHandler):
                 'if(window.__DSH_NONCE__)o.headers["X-DSH-Nonce"]=window.__DSH_NONCE__;}'
                 'return f(i,o);};})();</script>'
             )
-            if UI_NONCE_FIXED or _dev_insecure():
+            if not UI_NONCE_FIXED and _dev_insecure():
                 script = '<script>window.__DSH_NONCE__="%s";</script>' % UI_NONCE + script
             return body.replace(b"</head>", (script + "</head>").encode("utf-8"))
         except Exception:
@@ -1073,8 +1078,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send(200, {"key": _local_api_key()})
         elif self.path == "/v1/models":
+            if not self._require_local_api_key():
+                return
             self._send(200, {"object": "list", "data": [{"id": M10.active_provider(), "object": "model", "owned_by": "zhiheng"}]})
         elif self.path == "/v1/status":
+            if not self._require_local_api_key():
+                return
             self._send(200, {"ok": True, "model": M10.active_provider(), "approval_mode": os.environ.get("PAI_APPROVAL_MODE", "ledger")})
         elif self.path.split("?", 1)[0] == "/api/coordinator/status":
             pid = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("id", [""])[0]
@@ -1171,13 +1180,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"current": M10.active_provider(), "options": opts})
         elif self.path == "/api/health":
             db_path = getattr(mem, "db_path", DB)
-            self._send(200, {"ok": True, "model": M10.active_provider(),
-                             "version": _version(),
-                             "db": str(db_path), "db_exists": Path(db_path).exists(),
-                             "agentd": AGENTD_URL,
-                             "agentd_available": _agentd_available(),
-                             "approval_mode": (os.environ.get("PAI_APPROVAL_MODE") or "ledger"),
-                             "startup": dict(STARTUP_REPORT)})
+            self._send(200, {"ok": True, "db_exists": Path(db_path).exists()})
         elif self.path == "/api/reminders/pending":
             rows = mem.read_outbox(unread_only=True) if mem is not None else []
             self._send(200, {"items": rows})
@@ -1758,10 +1761,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
         try:
             if self.path == "/v1/chat/completions":
-                key = _local_api_key()
                 require = os.environ.get("PAI_LOCAL_API_REQUIRE_KEY", "1").strip().lower() not in ("0", "off", "false", "no")
-                if require and key and self.headers.get("Authorization", "") != ("Bearer " + key):
-                    self._send(401, {"error": {"message": "invalid api key", "type": "authentication_error"}})
+                if require and not self._require_local_api_key():
                     return
                 msgs = payload.get("messages")
                 if not isinstance(msgs, list) or not msgs:
