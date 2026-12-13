@@ -615,8 +615,10 @@ class WebappSessionPathsTest(unittest.TestCase):
                          "直接 shutdown/server_close 也必须清理提醒线程")
         # 已停的线程不得再碰下一个临时库
         next_db = pathlib.Path(self.tmp) / "next_tasks.db"
-        webapp.UNI.DB = next_db
-        self.assertFalse(next_db.exists(), "提醒线程已退出后不得再建新任务库")
+        original_db = webapp.UNI.DB
+        with mock.patch.object(webapp.UNI, "DB", next_db):
+            self.assertFalse(next_db.exists(), "提醒线程已退出后不得再建新任务库")
+        self.assertIs(webapp.UNI.DB, original_db, "测试结束后必须恢复任务库路径")
 
     def test_start_failure_rolls_back_listener_and_reminder(self):
         holder = {}
