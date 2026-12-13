@@ -133,7 +133,8 @@ def _execute(job):
                     step_index=int(job.get("step_index") or 0),
                     job_id=str(job.get("id") or ""),
                     idempotency_key="job:%s:file:%s" % (
-                        str(job.get("id") or ""), proposal_name.lower())))
+                        str(job.get("id") or ""), proposal_name.lower()),
+                    token=job.get("_execution_token")))
             except Exception as e:
                 proposals.append({"error": "%s: %s" % (type(e).__name__, e)})
         if not proposals and re.search(r"(写|保存|生成|输出|整理).*(文件|报告|周报|文档|表格)|"
@@ -145,7 +146,8 @@ def _execute(job):
                     step_index=int(job.get("step_index") or 0),
                     job_id=str(job.get("id") or ""),
                     idempotency_key="job:%s:file:%s" % (
-                        str(job.get("id") or ""), name.lower())))
+                        str(job.get("id") or ""), name.lower()),
+                    token=job.get("_execution_token")))
             except Exception as e:
                 proposals.append({"error": "%s: %s" % (type(e).__name__, e)})
         return {"ok": bool(text), "action": "agent_step", "step": step,
@@ -448,6 +450,11 @@ def _record_completion_metrics(job, out, elapsed_seconds):
         pass
 
 
+def _superseded(job, error):
+    return {"ok": False, "claimed": 1, "mode": "execute", "job_id": job["id"],
+            "superseded": True, "error": str(error)}
+
+
 def run_once(dry_run=True, job_id=None):
     if not JR.enabled():
         raise RuntimeError("PAI_JOB_RUNNER 未开启")
@@ -455,6 +462,9 @@ def run_once(dry_run=True, job_id=None):
         raise RuntimeError("PAI_JOB_WORKER 未开启")
     token = ""
     with closing(JR._conn()) as c, c:
+        if not dry_run:
+            c.execute("BEGIN IMMEDIATE")
+            JR._expire_in_conn(c, JR._now(), job_id=job_id)
         where = ("status='pending'" if dry_run else
                  "status='pending' AND approved=1 AND attempts < 3 "
                  "AND (depends_on='' OR EXISTS(SELECT 1 FROM jobs p WHERE p.id=jobs.depends_on AND p.status='done'))")
@@ -476,7 +486,8 @@ def run_once(dry_run=True, job_id=None):
         # 原子领活并签发本次执行令牌：既避免两个 worker 同抢一条，也避免旧执行回调改状态
         token = JR._claim_running(c, job["id"])
         if not token:
-            return {"ok": True, "claimed": 0, "message": "被别的 worker 领走或未批准"}
+            return {"ok": True, "claimed": 0, "message": "作业已过期、被领走或未批准"}
+        job["_execution_token"] = token
         JR._add(c, job["id"], "claimed", {"mode": "execute", "execution_token": token})
         JR._add(c, job["id"], "planned", p)
         plan_id = str(job.get("plan_id") or "").strip()
@@ -485,7 +496,11 @@ def run_once(dry_run=True, job_id=None):
             JR.sync_plan_state(plan_id, c)
     aid = str(job.get("agent_id") or "")
     if aid and not AR.allowed(aid, "job:claim"):
-        JR.fail(job["id"], "agent 无 job:claim 权限或已停用：%s" % aid, token=token)
+        try:
+            JR.fail(job["id"], "agent 无 job:claim 权限或已停用：%s" % aid,
+                    token=token, require_lease=True)
+        except JR.ExecutionSuperseded as exc:
+            return _superseded(job, exc)
         return {"ok": False, "claimed": 1, "mode": "execute", "job_id": job["id"],
                 "error": "agent revoked or missing scope"}
     import time
@@ -496,19 +511,19 @@ def run_once(dry_run=True, job_id=None):
         checkpoint = JR.action_checkpoint(job["id"])
         if checkpoint:
             out = checkpoint.get("output")
-            JR.add_event(job["id"], "action_checkpoint_reused", {
-                "output_sha256": checkpoint.get("output_sha256", "")})
+            JR.add_execution_event(job["id"], "action_checkpoint_reused", {
+                "output_sha256": checkpoint.get("output_sha256", "")}, token=token)
         else:
             instruction_batch = []
             # 读取指令不等于消费；只有动作输出和消费标记同事务落库后才确认送达。
             if (job.get("action_type") or "noop") == "agent_step":
-                instruction_batch = JR.begin_action(job["id"])
+                instruction_batch = JR.begin_action(job["id"], token=token)
                 job["_supplementary_instructions"] = instruction_batch
             out = _execute(job)
             _validate_action_output(job.get("action_type") or "noop", out)
             JR.save_action_checkpoint(
                 job["id"], out,
-                instruction_seqs=[item.get("seq") for item in instruction_batch])
+                instruction_seqs=[item.get("seq") for item in instruction_batch], token=token)
         _validate_action_output(job.get("action_type") or "noop", out)
 
         # 所有成功动作都写入结果信封验证；显式 verify 规则再追加业务验收。
@@ -530,7 +545,7 @@ def run_once(dry_run=True, job_id=None):
         ver = {"ok": all(item.get("ok") is True for item in checks), "checks": checks}
         out = dict(out)
         out["verification"] = ver
-        JR.add_event(job["id"], "verified", ver)
+        JR.add_execution_event(job["id"], "verified", ver, token=token)
         if not ver.get("ok"):
             raise ValueError("验收未通过：" + str(ver.get("checks"))[:500])
 
@@ -543,24 +558,19 @@ def run_once(dry_run=True, job_id=None):
         result_bytes = result_json.encode("utf-8")
         if len(result_bytes) > 32 * 1024:
             raise ValueError("最终结果超过 32KB，拒绝截断后标记完成")
-        JR.add_event(job["id"], "final_result_verified", {
+        JR.add_execution_event(job["id"], "final_result_verified", {
             "sha256": hashlib.sha256(result_bytes).hexdigest(),
-            "bytes": len(result_bytes), "verification_ok": True})
+            "bytes": len(result_bytes), "verification_ok": True}, token=token)
         # 业务完成只此一次；令牌保证只有当前这次执行能完成。
-        JR.finish(job["id"], result_json, token=token)
+        JR.finish(job["id"], result_json, token=token, require_lease=True)
+    except JR.ExecutionSuperseded as exc:
+        return _superseded(job, exc)
     except Exception as e:
         error = "%s: %s" % (type(e).__name__, e)
-        current = {}
         try:
-            current = JR.get(job["id"]) or {}
-        except Exception:
-            pass
-        if current.get("status") == "done":
-            # finish 已提交：其后的收尾/投影异常不得把完成态报告成失败，更不得回退。
-            _record_completion_metrics(job, out, time.time() - t0)
-            return {"ok": True, "claimed": 1, "mode": "execute", "job_id": job["id"],
-                    "result": out, "degraded": "post_completion_finalize_failed: " + error}
-        result = JR.fail_or_retry(job["id"], error, token=token)
+            result = JR.fail_or_retry(job["id"], error, token=token, require_lease=True)
+        except JR.ExecutionSuperseded as exc:
+            return _superseded(job, exc)
         try:
             if (result or {}).get("status") == "failed":
                 fail_dependents(job["id"], str(e))

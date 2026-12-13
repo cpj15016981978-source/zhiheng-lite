@@ -1428,20 +1428,25 @@ def claim_due(mem=None, now=None, owner=None):
     """
     now = _now_local(now)
     day = now.strftime("%Y-%m-%d")
+    minute = now.strftime("%H:%M")
     owner = str(owner or _owner())
     candidates = due(now)
     claims = []
     c = _conn()
     try:
         with c:
+            if candidates:
+                # SQLite 的延迟事务不会因 SELECT 持有写锁；在读取当前配置前
+                # 先锁定写事务，防止改期/停用插入到复核与领取之间。
+                c.execute("BEGIN IMMEDIATE")
             for rid, _name, _prompt, _action, _payload in candidates:
                 reminder = c.execute(
                     "SELECT id,name,time_str,prompt,last_run,enabled,action,payload "
                     "FROM reminders WHERE id=?", (int(rid),)).fetchone()
                 if reminder is None or not int(reminder["enabled"] or 0):
                     continue
-                # due() 到领到之间可能已被另一执行器投递（旧字段 last_run 同步写入）。
-                if str(reminder["last_run"] or "").startswith(day):
+                # 外层候选只作提示；按当前行复核改期及其它执行器的投递状态。
+                if reminder["time_str"] > minute or str(reminder["last_run"] or "").startswith(day):
                     continue
                 claim = _claim_one(c, mem, reminder, day, now, owner)
                 if claim is not None:
