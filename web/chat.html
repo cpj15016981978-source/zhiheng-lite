@@ -192,8 +192,9 @@
   .task-rail-head button, .task-rail-actions button { border: 1px solid var(--line); background: transparent; color: var(--muted); border-radius: 7px; padding: 4px 8px; cursor: pointer; font-size: 11px; }
   .task-rail-head button:hover, .task-rail-actions button:hover { border-color: var(--accent2); color: var(--accent); }
   .task-rail-list { overflow: auto; max-height: 38%; padding: 8px; border-bottom: 1px solid var(--line); }
-  .task-item { padding: 7px 8px; border-radius: 7px; cursor: pointer; font-size: 12px; color: var(--muted); border: 1px solid transparent; }
+  .task-item { display: block; width: 100%; box-sizing: border-box; padding: 7px 8px; border-radius: 7px; cursor: pointer; font: inherit; font-size: 12px; color: var(--muted); border: 1px solid transparent; background: transparent; text-align: left; }
   .task-item:hover, .task-item.active { color: var(--text); background: var(--panel); border-color: var(--line); }
+  .task-item:focus-visible { outline: 2px solid var(--accent2); outline-offset: 1px; }
   .task-item b { display: block; color: var(--text); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .task-item small { font-size: 10px; }
   .task-detail { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px; }
@@ -2454,18 +2455,29 @@
     const spec = $('#globalModelSelect').value || '';
     if (!spec || !spec.includes(':')) return;
     const [provider, ...rest] = spec.split(':');
-    try {
-      const r = await fetch('/api/model', {method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({provider, model: rest.join(':')})});
-      const d = await r.json();
-      if (!r.ok || !d.ok) throw new Error(d.error || '切换失败');
-      localStorage.setItem(MODEL_KEY, spec);
-      $('#globalModelMsg').textContent = '已切换：' + d.provider;
-      if (typeof modelSelect !== 'undefined') {
-        modelSelect.value = spec;
-        modePill.textContent = '月白 · ' + (spec.split(':')[1] || spec);
+    const result = await enqueueModelJob(async () => {
+      const epoch = ++modelModeEpoch;
+      try {
+        const r = await fetch('/api/model', {method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({provider, model: rest.join(':')})});
+        let d = {};
+        try { d = await r.json(); } catch (e) { throw new Error('响应不是 JSON'); }
+        if (!r.ok || !d || d.ok === false) throw new Error((d && d.error) || '切换失败');
+        // /api/model 契约：provider/model 必须存在；不能拿模式设置互猜。
+        if (typeof d.provider !== 'string' || !d.provider || typeof d.model !== 'string') {
+          throw new Error('/api/model 缺 provider/model');
+        }
+        localStorage.setItem(MODEL_KEY, spec);
+        $('#globalModelMsg').textContent = '已切换：' + d.provider;
+        // 全局模型与模式/自定义共用同一份已确认状态与同一队列。
+        modelModeConfirm(provider + ':' + d.model, d.provider || spec.split(':')[1] || spec);
+        return {ok: true};
+      } catch (e) {
+        if (epoch === modelModeEpoch) modelModeUnverified();
+        return {ok: false, error: e.message};
       }
-    } catch (e) { $('#globalModelMsg').textContent = '失败：' + e.message; }
+    });
+    if (!result.ok) $('#globalModelMsg').textContent = '失败：' + result.error;
   }
   async function modelRoute() {
     try {
@@ -2985,10 +2997,17 @@
   function setTaskRailCollapsed(collapsed) {
     const app = document.querySelector('.app');
     const was = app.classList.contains('task-collapsed');
+    const rail = $('#taskRail');
+    const active = document.activeElement;
+    const focusWasInRail = !!(active && rail && rail.contains(active));
     app.classList.toggle('task-collapsed', !!collapsed);
     const b = $('#taskRailToggle');
     if (b) b.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
     if (collapsed && !was) invalidateTaskRailForCollapse();
+    // 从栏内键盘收起后，焦点回到仍可见的「任务」按钮；打开不抢输入焦点。
+    if (collapsed && focusWasInRail && b) {
+      try { b.focus(); } catch (e) {}
+    }
     if (!collapsed && was) loadTaskRail();
   }
 
@@ -3040,11 +3059,12 @@
         return;
       }
       $('#taskRailList').innerHTML = items.map(x =>
-        '<div class="task-item' + (String(x.id) === String(taskRailSelected) ? ' active' : '') +
+        '<button type="button" class="task-item' +
+        (String(x.id) === String(taskRailSelected) ? ' active' : '') +
         '" data-task-rail="' + escapeHtml(x.id) + '">' +
         '<b>' + escapeHtml(x.title || '未命名任务') + '</b>' +
         '<small>' + escapeHtml(x.status || '') + ' · ' +
-        escapeHtml(x.action_type || 'noop') + ' · ' + escapeHtml(x.id) + '</small></div>'
+        escapeHtml(x.action_type || 'noop') + ' · ' + escapeHtml(x.id) + '</small></button>'
       ).join('');
       $('#taskRailList').querySelectorAll('[data-task-rail]').forEach(el => {
         el.onclick = () => selectTaskRail(el.dataset.taskRail);
@@ -3858,49 +3878,212 @@
     ['low', '免费本地'], ['balanced', '本地增强'],
     ['hybrid', '混合 · 本地优先/API兜底'], ['cloud', 'API 模式']
   ];
-  async function loadScenarios() {
+  const MODEL_MODES = new Set(SCENARIOS.map(x => x[0]));
+  let modelModeEpoch = 0;
+  let modelModeConfirmed = null;
+  let modelJobQueue = [];
+  let modelJobRunning = false;
+  let modelUiPending = 0;
+
+  function enqueueModelJob(task) {
+    // 同一队列覆盖顶栏预设/自定义/全局模型；每个作业取得执行权后才建立代次。
+    return new Promise((resolve, reject) => {
+      modelJobQueue.push({task, resolve, reject});
+      drainModelJobs();
+    });
+  }
+  async function drainModelJobs() {
+    if (modelJobRunning) return;
+    modelJobRunning = true;
+    while (modelJobQueue.length) {
+      const item = modelJobQueue.shift();
+      try { item.resolve(await item.task()); }
+      catch (e) { item.reject(e); }  // 单个失败不堵队列
+    }
+    modelJobRunning = false;
+  }
+  function modelModeLabel(value) {
+    const opt = Array.from(modelSelect.options).find(o => o.value === value);
+    return opt ? opt.textContent : String(value || '');
+  }
+  function modelModeRenderConfirmed() {
+    if (!modelModeConfirmed) return;
+    const label = modelModeConfirmed.label || modelModeLabel(modelModeConfirmed.value);
+    if (Array.from(modelSelect.options).some(o => o.value === modelModeConfirmed.value)) {
+      modelSelect.value = modelModeConfirmed.value;
+    }
+    modelMeta.textContent = label;
+    modePill.textContent = '月白 · ' + label;
+  }
+  function modelModeConfirm(value, label) {
+    const ph = Array.from(modelSelect.options).find(o => o.value === '__unverified');
+    if (ph && modelSelect.removeChild) modelSelect.removeChild(ph);
+    modelModeConfirmed = {value: String(value), label: String(label || modelModeLabel(value) || value)};
+    modelModeRenderConfirmed();
+  }
+  function modelModeUnverified() {
+    modelSelect.disabled = false;
+    if (!Array.from(modelSelect.options).some(o => o.value === '__unverified')) {
+      const op = document.createElement('option');
+      op.value = '__unverified'; op.textContent = '模型未验证（请选择）'; op.disabled = true;
+      modelSelect.insertBefore ? modelSelect.insertBefore(op, modelSelect.firstChild) : modelSelect.appendChild(op);
+    }
+    if (Array.from(modelSelect.options).some(o => o.value === '__unverified')) {
+      modelSelect.value = '__unverified';
+    }
+    modelMeta.textContent = '模型未验证';
+    modePill.textContent = '月白 · 模型未验证';
+  }
+  async function modelModeReadAuthority() {
+    const [r, c, cur] = await Promise.all([
+      fetch('/api/settings/model_mode'),
+      fetch('/api/custom_models'),
+      fetch('/api/settings/custom_model')
+    ]);
+    if (!r || !r.ok) throw new Error('model_mode HTTP ' + (r && r.status));
+    const d = await r.json();
+    if (!d || typeof d !== 'object' ||
+        !(MODEL_MODES.has(String(d.mode || '')) || String(d.mode) === 'custom')) {
+      throw new Error('model_mode invalid contract');
+    }
+    let cd = {items: []};
     try {
-      const [r, c, cur] = await Promise.all([
-        fetch('/api/settings/model_mode'),
-        fetch('/api/custom_models'),
-        fetch('/api/settings/custom_model')
-      ]);
-      const d = await r.json(), cd = await c.json(), cu = await cur.json();
-      modelSelect.innerHTML = '';
-      for (const [key, label] of SCENARIOS) {
-        const op = document.createElement('option'); op.value = key; op.textContent = label;
-        modelSelect.appendChild(op);
+      if (c && c.ok) { const cj = await c.json(); if (cj && Array.isArray(cj.items)) cd = cj; }
+    } catch (e) {}
+    if (!cur || !cur.ok) throw new Error('custom_model HTTP ' + (cur && cur.status));
+    let cu;
+    try { cu = await cur.json(); } catch (e) { throw new Error('custom_model invalid JSON'); }
+    if (!cu || typeof cu !== 'object' || typeof cu.name !== 'string') {
+      throw new Error('custom_model invalid contract');
+    }
+    return {d, cd, cu};
+  }
+  function modelModeOptions(items) {
+    modelSelect.innerHTML = '';
+    for (const [key, label] of SCENARIOS) {
+      const op = document.createElement('option'); op.value = key; op.textContent = label;
+      modelSelect.appendChild(op);
+    }
+    for (const m of (items || [])) {
+      const op = document.createElement('option');
+      op.value = 'custom:' + m.name;
+      op.textContent = '模型 · ' + (m.label || m.name);
+      modelSelect.appendChild(op);
+    }
+  }
+  function modelModeCustomPlaceholder() {
+    if (Array.from(modelSelect.options).some(o => o.value === 'custom')) return;
+    const op = document.createElement('option');
+    op.value = 'custom'; op.textContent = '未选预设'; op.disabled = true;
+    modelSelect.appendChild(op);
+  }
+  function modelModeShowCustom(value, cd) {
+    modelModeCustomPlaceholder();
+    if (!Array.from(modelSelect.options).some(o => o.value === value)) {
+      const op = document.createElement('option');
+      op.value = value; op.textContent = '模型 · ' + value.slice(7);
+      modelSelect.appendChild(op);
+    }
+    modelModeConfirm(value, null);
+  }
+  async function modelModeReadBack(epoch) {
+    try {
+      const {d, cd, cu} = await modelModeReadAuthority();
+      if (epoch !== modelModeEpoch) return false;
+      modelModeOptions(cd.items || []);
+      if (cu && typeof cu.name === 'string' && cu.name) {
+        modelModeShowCustom('custom:' + cu.name, cd);
+      } else if (d.mode === 'custom') {
+        modelModeCustomPlaceholder();
+        modelModeConfirm('custom', '未选预设');
+      } else {
+        modelModeConfirm(d.mode, null);
       }
-      for (const m of (cd.items || [])) {
-        const op = document.createElement('option');
-        op.value = 'custom:' + m.name;
-        op.textContent = '模型 · ' + (m.label || m.name);
-        modelSelect.appendChild(op);
+      return true;
+    } catch (e) {
+      if (epoch === modelModeEpoch) modelModeUnverified();
+      return false;
+    }
+  }
+  async function modelModeWriteSelected(value) {
+    const epoch = ++modelModeEpoch;
+    const custom = value.startsWith('custom:');
+    try {
+      const rr = await fetch(custom ? '/api/settings/custom_model' : '/api/settings/model_mode', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(custom ? {name: value.slice(7)} : {mode: value})
+      });
+      let dd = {};
+      try { dd = await rr.json(); } catch (e) { throw new Error('响应不是 JSON'); }
+      if (!rr.ok || !dd || dd.ok === false) throw new Error((dd && dd.error) || '失败');
+      if (custom) {
+        if (!dd || typeof dd.name !== 'string') throw new Error('custom_model 缺 name');
+        modelModeConfirm('custom:' + dd.name, null);
+      } else {
+        if (!MODEL_MODES.has(String(dd.mode || ''))) throw new Error('model_mode 缺 mode');
+        modelModeConfirm(dd.mode, null);
       }
-      if (cu.name) modelSelect.value = 'custom:' + cu.name;
-      else modelSelect.value = d.mode || 'balanced';
-      const syncModelMeta = () => {
-        const label = modelSelect.options[modelSelect.selectedIndex]?.textContent;
-        if (label) modelMeta.textContent = label;
-      };
-      syncModelMeta();
-      modePill.textContent = '月白 · ' + (modelSelect.options[modelSelect.selectedIndex]?.textContent || '标准');
-      modelSelect.onchange = async () => {
-        try {
-          const v = modelSelect.value;
-          const rr = await fetch(v.startsWith('custom:') ? '/api/settings/custom_model' : '/api/settings/model_mode', {
-            method: 'POST', headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify(v.startsWith('custom:') ? {name: v.slice(7)} : {mode: v})
-          });
-          const dd = await rr.json();
-          if (!rr.ok) throw new Error(dd.error || '失败');
-          modePill.textContent = '月白 · ' + modelSelect.options[modelSelect.selectedIndex].textContent;
-          modelMeta.textContent = modelSelect.options[modelSelect.selectedIndex].textContent;
-          $('#modelMenu').classList.remove('show');
-          toast('已切换');
-        } catch (e) { toast('切换失败：' + e.message); }
-      };
-    } catch (e) { modelMeta.textContent = '模型未验证'; toast('场景读取失败'); }
+      $('#modelMenu').classList.remove('show');
+      return {ok: true};
+    } catch (e) {
+      // 成功包不足/坏 JSON/拒绝/超时：同一作业内读回，不能确认未证状态。
+      const read = await modelModeReadBack(epoch);
+      return {ok: false, error: e.message, readback: read};
+    }
+  }
+  async function modelModeSwitch(value) {
+    if (!value) return;
+    const prev = modelModeConfirmed;
+    modelUiPending += 1;
+    modelSelect.disabled = true;
+    if (prev) {
+      if (Array.from(modelSelect.options).some(o => o.value === prev.value)) {
+        modelSelect.value = prev.value;
+      }
+      modelMeta.textContent = (prev.label || modelModeLabel(prev.value)) + '（切换中…）';
+    }
+    try {
+      const result = await enqueueModelJob(() => modelModeWriteSelected(value));
+      if (result && result.ok) {
+        toast('已切换');
+      } else {
+        toast('切换失败：' + ((result && result.error) || '未确认'));
+      }
+    } finally {
+      modelUiPending -= 1;
+      if (modelUiPending <= 0) {
+        modelUiPending = 0;
+        modelSelect.disabled = false;
+      }
+    }
+  }
+  async function loadScenarios() {
+    const epoch = ++modelModeEpoch;
+    // 静态选项和手动切换处理器先就绪，不依赖读取成功；不自动发送设置。
+    modelModeOptions([]);
+    modelSelect.onchange = () => {
+      const v = modelSelect.value;
+      if (v === 'custom' || v === '__unverified') return;  // 占位不可提交
+      modelModeSwitch(v);
+    };
+    try {
+      const {d, cd, cu} = await modelModeReadAuthority();
+      if (epoch !== modelModeEpoch) return;
+      modelModeOptions(cd.items || []);
+      if (cu && typeof cu.name === 'string' && cu.name) {
+        modelModeShowCustom('custom:' + cu.name, cd);
+      } else if (d.mode === 'custom') {
+        modelModeCustomPlaceholder();
+        modelModeConfirm('custom', '未选预设');
+      } else {
+        modelModeConfirm(d.mode, null);
+      }
+    } catch (e) {
+      if (epoch === modelModeEpoch) {
+        modelModeUnverified();
+        toast('场景读取失败');
+      }
+    }
   }
 
   loadScenarios();
