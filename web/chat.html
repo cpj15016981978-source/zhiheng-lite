@@ -3853,7 +3853,8 @@
     ]);
     if (!r || !r.ok) throw new Error('model_mode HTTP ' + (r && r.status));
     const d = await r.json();
-    if (!d || typeof d !== 'object' || !MODEL_MODES.has(String(d.mode || ''))) {
+    if (!d || typeof d !== 'object' ||
+        !(MODEL_MODES.has(String(d.mode || '')) || String(d.mode) === 'custom')) {
       throw new Error('model_mode invalid contract');
     }
     let cd = {items: []};
@@ -3868,20 +3869,49 @@
     }
     return {d, cd, cu};
   }
+  function modelModeOptions(items) {
+    modelSelect.innerHTML = '';
+    for (const [key, label] of SCENARIOS) {
+      const op = document.createElement('option'); op.value = key; op.textContent = label;
+      modelSelect.appendChild(op);
+    }
+    for (const m of (items || [])) {
+      const op = document.createElement('option');
+      op.value = 'custom:' + m.name;
+      op.textContent = '模型 · ' + (m.label || m.name);
+      modelSelect.appendChild(op);
+    }
+  }
+  function modelModeCustomPlaceholder() {
+    if (Array.from(modelSelect.options).some(o => o.value === 'custom')) return;
+    const op = document.createElement('option');
+    op.value = 'custom'; op.textContent = '未选预设'; op.disabled = true;
+    modelSelect.appendChild(op);
+  }
+  function modelModeShowCustom(value, cd) {
+    modelModeCustomPlaceholder();
+    if (!Array.from(modelSelect.options).some(o => o.value === value)) {
+      const op = document.createElement('option');
+      op.value = value; op.textContent = '模型 · ' + value.slice(7);
+      modelSelect.appendChild(op);
+    }
+    modelModeConfirm(value, null);
+  }
   async function modelModeReadBack(epoch) {
     try {
       const {d, cd, cu} = await modelModeReadAuthority();
       if (epoch !== modelModeEpoch) return false;
-      const value = (cu && typeof cu.name === 'string' && cu.name) ? 'custom:' + cu.name : d.mode;
-      for (const m of (cd.items || [])) {
-        const key = 'custom:' + m.name;
-        if (!Array.from(modelSelect.options).some(o => o.value === key)) {
-          const op = document.createElement('option');
-          op.value = key; op.textContent = '模型 · ' + (m.label || m.name);
-          modelSelect.appendChild(op);
+      modelModeOptions(cd.items || []);
+      if (d.mode === 'custom') {
+        if (cu && typeof cu.name === 'string' && cu.name) {
+          modelModeShowCustom('custom:' + cu.name, cd);
+        } else {
+          modelModeCustomPlaceholder();
+          modelModeConfirm('custom', '未选预设');
         }
+      } else {
+        modelModeConfirm(d.mode, null);
       }
-      modelModeConfirm(value, null);
       return true;
     } catch (e) {
       if (epoch === modelModeEpoch) modelModeUnverified();
@@ -3942,23 +3972,27 @@
   }
   async function loadScenarios() {
     const epoch = ++modelModeEpoch;
+    // 静态选项和手动切换处理器先就绪，不依赖读取成功；不自动发送设置。
+    modelModeOptions([]);
+    modelSelect.onchange = () => {
+      const v = modelSelect.value;
+      if (v === 'custom') return;  // 未选预设占位不可切换
+      modelModeSwitch(v);
+    };
     try {
       const {d, cd, cu} = await modelModeReadAuthority();
       if (epoch !== modelModeEpoch) return;
-      modelSelect.innerHTML = '';
-      for (const [key, label] of SCENARIOS) {
-        const op = document.createElement('option'); op.value = key; op.textContent = label;
-        modelSelect.appendChild(op);
+      modelModeOptions(cd.items || []);
+      if (d.mode === 'custom') {
+        if (cu && typeof cu.name === 'string' && cu.name) {
+          modelModeShowCustom('custom:' + cu.name, cd);
+        } else {
+          modelModeCustomPlaceholder();
+          modelModeConfirm('custom', '未选预设');
+        }
+      } else {
+        modelModeConfirm(d.mode, null);
       }
-      for (const m of (cd.items || [])) {
-        const op = document.createElement('option');
-        op.value = 'custom:' + m.name;
-        op.textContent = '模型 · ' + (m.label || m.name);
-        modelSelect.appendChild(op);
-      }
-      const value = (cu && typeof cu.name === 'string' && cu.name) ? 'custom:' + cu.name : d.mode;
-      modelModeConfirm(value, modelModeLabel(value));
-      modelSelect.onchange = () => { modelModeSwitch(modelSelect.value); };
     } catch (e) {
       if (epoch === modelModeEpoch) {
         modelModeUnverified();
