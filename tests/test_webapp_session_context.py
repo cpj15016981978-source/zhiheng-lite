@@ -574,6 +574,36 @@ class WebappSessionPathsTest(unittest.TestCase):
         self.assertEqual([x["content"] for x in webapp._session_extra_turns("work", "OLD")],
                          ["NEW", "NEW_A"])
 
+    def _find_reminder_thread(self):
+        for _ in range(200):
+            for t in threading.enumerate():
+                if t.name == "pai-reminders":
+                    return t
+        return None
+
+    def test_webapp_stop_joins_reminder_thread(self):
+        reminder = self._find_reminder_thread()
+        self.assertIsNotNone(reminder, "webapp.start 必须启动 pai-reminders")
+        self.assertTrue(reminder.is_alive())
+        webapp.stop(self.httpd, self.thread)
+        self.assertFalse(reminder.is_alive(), "webapp.stop 后提醒线程必须已结束")
+        webapp.stop(self.httpd, self.thread)  # 重复 stop 安全
+
+    def test_webapp_restart_does_not_leave_old_reminder_thread(self):
+        old = self._find_reminder_thread()
+        self.assertIsNotNone(old)
+        webapp.stop(self.httpd, self.thread)
+        self.assertFalse(old.is_alive())
+        # 在同一测试进程内再启动一次；必须得到新线程，旧线程不复活
+        self.httpd, self.thread = webapp.start(
+            port=0, db_path=str(pathlib.Path(self.tmp) / "memory.db"), quiet=True)
+        new = self._find_reminder_thread()
+        self.assertIsNotNone(new)
+        self.assertIsNot(new, old)
+        self.assertTrue(new.is_alive())
+        webapp.stop(self.httpd, self.thread)
+        self.assertFalse(new.is_alive())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

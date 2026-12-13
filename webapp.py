@@ -510,6 +510,8 @@ PAGES = {
 MAX_BODY = 64 * 1024          # 本机单人用；超限直接拒，免得一个烂请求吃掉内存
 
 mem = None                    # 单进程共享；模型生成由 _GEN_LOCK 串行
+_REMINDER_STOP = None
+_REMINDER_THREAD = None
 _collab_store = None
 
 
@@ -3152,8 +3154,22 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
         raise failed[0]
     _startup_step("jobs", lambda: JW.start_background(interval=60, dry_run=False))
     _startup_step("audit_projection", JR.start_audit_projection)
-    _startup_step("reminders", lambda: threading.Thread(
-        target=UNI.run_reminder_loop, args=(mem,), daemon=True, name="pai-reminders").start())
+    global _REMINDER_STOP, _REMINDER_THREAD
+    # 先收掉上一个实例（重复 start/stop 不残留旧线程）
+    _stop_reminders(timeout=30)
+    _REMINDER_STOP = threading.Event()
+    def _reminder_main(stop_event):
+        try:
+            UNI.run_reminder_loop(mem, stop=stop_event)
+        finally:
+            try:
+                mem.release_thread()
+            except Exception:
+                pass
+    _REMINDER_THREAD = threading.Thread(
+        target=_reminder_main, args=(_REMINDER_STOP,), daemon=True,
+        name="pai-reminders")
+    _REMINDER_THREAD.start()
     _startup_step("proactive", lambda: threading.Thread(
         target=PA.run_background, args=(None, 300, PF.current()), daemon=True,
         name="pai-proactive").start())
@@ -3176,8 +3192,24 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
     return httpd, thread
 
 
+def _stop_reminders(timeout=30):
+    """通知并等待提醒线程结束；超时必须明确报未停妥，不能假报成功。"""
+    global _REMINDER_STOP, _REMINDER_THREAD
+    stop_event = _REMINDER_STOP
+    th = _REMINDER_THREAD
+    if stop_event is not None:
+        stop_event.set()
+    if th is not None and th.is_alive():
+        th.join(timeout)
+        if th.is_alive():
+            raise RuntimeError("reminder thread did not stop within %ss" % timeout)
+    _REMINDER_STOP = None
+    _REMINDER_THREAD = None
+
+
 def stop(httpd, thread=None):
-    """关停。连接由服务线程自己在 finally 里关——主线程去 close 就是跨线程用 sqlite。"""
+    """关停。先停提醒线程，再停 server；连接由服务线程自己收尾。"""
+    _stop_reminders(timeout=30)
     try:
         JR.stop_audit_projection()
     except Exception:
