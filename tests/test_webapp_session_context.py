@@ -722,6 +722,7 @@ class WebappSessionPathsTest(unittest.TestCase):
         old = self.httpd.reminder
         old.stop_and_join(5)
         entered = threading.Event(); release = threading.Event()
+        self.addCleanup(release.set)
         class FakeMem:
             def release_thread(self): pass
         def fake_loop(mem_obj, stop=None):
@@ -752,6 +753,75 @@ class WebappSessionPathsTest(unittest.TestCase):
         self.assertTrue(webapp.mem._closed, "替身退出后应完成延迟 core 清理")
         # 第二次清理不重复等同一卡点（已停，正常返回）
         self.httpd.shutdown(timeout=0.05)
+
+    def test_timeout_wait_stops_accepting_before_reminder_exits(self):
+        old = self.httpd.reminder
+        old.stop_and_join(5)
+        entered = threading.Event(); release = threading.Event()
+        class FakeMem:
+            def release_thread(self): pass
+        def fake_loop(mem_obj, stop=None):
+            entered.set(); release.wait(5)
+        with mock.patch.object(webapp.UNI, "run_reminder_loop", side_effect=fake_loop):
+            rt = webapp._ReminderRuntime(FakeMem())
+            self.httpd.attach_reminder(rt)
+            rt.start(); self.assertTrue(entered.wait(5))
+            waiting = threading.Event()
+            orig = rt.stop_and_join
+            def blocked_join(timeout=30):
+                waiting.set()
+                return orig(5)
+            rt.stop_and_join = blocked_join
+            errors = []
+            def stopper():
+                try:
+                    self.httpd.shutdown(timeout=5)
+                except Exception as exc:
+                    errors.append(repr(exc))
+            t = threading.Thread(target=stopper, daemon=True)
+            t.start()
+            self.assertTrue(waiting.wait(2), "必须进入提醒等待")
+            probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            probe.settimeout(1)
+            try:
+                rc = probe.connect_ex(("127.0.0.1", self.port))
+            finally:
+                probe.close()
+            self.assertNotEqual(rc, 0, "等待提醒时不得再接受新请求")
+            release.set(); t.join(5)
+            self.assertFalse(t.is_alive())
+            self.assertEqual(errors, [])
+
+    def test_deferred_core_handshake_both_orders_closes_once(self):
+        class Res:
+            closes = 0
+            def close(self):
+                self.closes += 1
+        srv = webapp._LifecycleHTTPServer.__new__(webapp._LifecycleHTTPServer)
+        srv._deferred_lock = threading.Lock()
+        srv._deferred_core = None
+        srv._core_closed = False
+        srv._reminder_exited = False
+        r1 = Res()
+        srv.close_deferred_core()          # 退出先
+        srv.defer_core((r1, None, None))   # 登记后
+        self.assertEqual(r1.closes, 1, "退出先也必须关闭一次")
+        srv.defer_core((r1, None, None))
+        srv.close_deferred_core()
+        self.assertEqual(r1.closes, 1, "只能关闭一次")
+        srv2 = webapp._LifecycleHTTPServer.__new__(webapp._LifecycleHTTPServer)
+        srv2._deferred_lock = threading.Lock()
+        srv2._deferred_core = None
+        srv2._core_closed = False
+        srv2._reminder_exited = False
+        r2 = Res()
+        srv2.defer_core((r2, None, None))  # 登记先
+        self.assertEqual(r2.closes, 0)
+        srv2.close_deferred_core()
+        self.assertEqual(r2.closes, 1)
+        srv2.defer_core((r2, None, None))
+        srv2.close_deferred_core()
+        self.assertEqual(r2.closes, 1, "只能关闭一次")
 
 
 if __name__ == "__main__":

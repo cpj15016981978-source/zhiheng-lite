@@ -553,10 +553,21 @@ class _LifecycleHTTPServer(ThreadingHTTPServer):
     """HTTP server 与提醒执行器同生共死；先保证停听，再报告提醒超时。"""
     reminder = None
     _reminder_timed_out = False
-    _deferred_core = None
-    _core_closed = False
+
+    def __init__(self, *args, **kwargs):
+        self._deferred_lock = threading.Lock()
+        self._deferred_core = None
+        self._core_closed = False
+        self._reminder_exited = False
+        super().__init__(*args, **kwargs)
 
     def attach_reminder(self, runtime):
+        # 重新挂载执行器时重置本实例的延迟清理握手状态（测试替换/重启）。
+        with self._deferred_lock:
+            self._deferred_core = None
+            self._core_closed = False
+            self._reminder_exited = False
+            self._reminder_timed_out = False
         self.reminder = runtime
         runtime.on_exit = self.close_deferred_core
 
@@ -577,36 +588,63 @@ class _LifecycleHTTPServer(ThreadingHTTPServer):
             return False
 
     def defer_core(self, resources):
-        self._deferred_core = resources
+        close_now = None
+        with self._deferred_lock:
+            if self._core_closed:
+                return
+            if self._reminder_exited:
+                self._core_closed = True
+                close_now = resources
+            else:
+                self._deferred_core = resources
+        if close_now is not None:
+            _close_core_resources(*close_now)
 
     def close_deferred_core(self):
-        if self._core_closed or not self._deferred_core:
-            return
-        self._core_closed = True
-        mem_obj, tasks_obj, convs_obj = self._deferred_core
-        self._deferred_core = None
-        _close_core_resources(mem_obj, tasks_obj, convs_obj)
+        close_now = None
+        with self._deferred_lock:
+            self._reminder_exited = True
+            if self._core_closed:
+                return
+            if self._deferred_core is not None:
+                self._core_closed = True
+                close_now = self._deferred_core
+                self._deferred_core = None
+        if close_now is not None:
+            _close_core_resources(*close_now)
+
+    def close_listener_only(self):
+        super().server_close()
 
     def shutdown(self, timeout=30):
-        ok = self._stop_reminder(timeout)
-        super().shutdown()
-        # 超时也必须先释放监听；否则端口会被遗留。
+        # 先停接单/撤 listener，再等待提醒；等待期间不得再接受新请求。
+        listener_error = None
+        try:
+            super().shutdown()
+        except Exception as exc:
+            listener_error = exc
         try:
             super().server_close()
-        except Exception:
-            pass
+        except Exception as exc:
+            listener_error = listener_error or exc
+        ok = self._stop_reminder(timeout)
+        if listener_error is not None:
+            raise listener_error
         if not ok:
             raise RuntimeError("reminder thread still alive after %.3fs; HTTP listener closed" % timeout)
 
     def server_close(self, timeout=30):
-        # 直接入口：先撤 listener，再处理提醒；第二次调用不重复等待。
+        # 直接入口同样先撤 listener，再处理提醒；监听错误不吞。
+        listener_error = None
         try:
             super().server_close()
-        except Exception:
-            pass
-        if self._stop_reminder(timeout):
-            return
-        raise RuntimeError("reminder thread still alive after %.3fs; HTTP listener closed" % timeout)
+        except Exception as exc:
+            listener_error = exc
+        ok = self._stop_reminder(timeout)
+        if listener_error is not None:
+            raise listener_error
+        if not ok:
+            raise RuntimeError("reminder thread still alive after %.3fs; HTTP listener closed" % timeout)
 _collab_store = None
 
 
@@ -3257,7 +3295,7 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
             pass
         finally:
             try:
-                httpd.server_close()
+                httpd.close_listener_only()
             except Exception:
                 pass
             current = getattr(httpd, "reminder", None)
