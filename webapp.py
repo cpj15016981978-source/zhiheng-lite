@@ -3168,6 +3168,7 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
     httpd.daemon_threads = True
     ready = threading.Event()
     serving = threading.Event()
+    cancel = threading.Event()
     failed = []
     path = str(db_path or DB)
 
@@ -3185,7 +3186,15 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
             failed.append(e)
             ready.set()
             return
+        if cancel.is_set():
+            # 超时后迟到的初始化：关闭已取得的资源，绝不进入服务/提醒。
+            _close_core_resources(mem, tasks, convs)
+            ready.set()
+            return
         ready.set()
+        if cancel.is_set():
+            _close_core_resources(mem, tasks, convs)
+            return
         serving.set()
         try:
             httpd.serve_forever()
@@ -3204,6 +3213,12 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
     thread = threading.Thread(target=run, daemon=True, name="pai-webapp")
     thread.start()
     if not ready.wait(ready_timeout):
+        # 撤下监听并通知未完成的初始化取消；不等待未进入 serve_forever 的线程。
+        cancel.set()
+        try:
+            httpd.server_close()
+        except Exception:
+            pass
         raise RuntimeError("本机界面启动超时（记忆库可能被别的进程占着）")
     if failed:
         # core 装配失败：HTTP 线程已返回，关闭监听 socket，不遗留端口。
@@ -3243,6 +3258,16 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
         print(f"模型：{M10.active_provider()}   记忆库：{mem.db_path}", flush=True)
         print("只绑 127.0.0.1，别的地方打不开。Ctrl+C 退出。", flush=True)
     return httpd, thread
+
+
+def _close_core_resources(mem_obj, tasks_obj, convs_obj):
+    """只关闭本次启动已取得的资源；清理失败不掩盖启动超时原错误。"""
+    for obj in (mem_obj, tasks_obj, convs_obj):
+        if obj is not None:
+            try:
+                obj.close()
+            except Exception:
+                pass
 
 
 def _rollback_start(httpd, thread, serving, reminder):

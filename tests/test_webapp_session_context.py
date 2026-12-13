@@ -664,6 +664,47 @@ class WebappSessionPathsTest(unittest.TestCase):
             rt.stop_and_join(timeout=2)
         self.assertTrue(mem.released.is_set(), "卡點解除後可正常收尾")
 
+    def test_start_timeout_releases_listener_and_cancels_late_init(self):
+        entered = threading.Event()
+        release = threading.Event()
+        closed = threading.Event()
+        holder = {}
+        base_mem = webapp.Memory
+        class BlockingMemory(base_mem):
+            def __init__(self, *a, **k):
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError("blocking memory not released")
+                super().__init__(*a, **k)
+            def close(self):
+                try:
+                    super().close()
+                finally:
+                    closed.set()
+        base_srv = webapp._LifecycleHTTPServer
+        class RecordingServer(base_srv):
+            def __init__(self, *a, **k):
+                super().__init__(*a, **k)
+                holder["server"] = self
+        with mock.patch.object(webapp, "Memory", BlockingMemory), \
+             mock.patch.object(webapp, "_LifecycleHTTPServer", RecordingServer):
+            with self.assertRaisesRegex(RuntimeError, "启动超时"):
+                webapp.start(port=0, db_path=str(pathlib.Path(self.tmp) / "timeout.db"),
+                             quiet=True, ready_timeout=0.15)
+        self.assertTrue(entered.wait(5))
+        server = holder["server"]
+        # 超时瞬间 listener 必须已释放（同 port 可重新 bind）
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            probe.bind(("127.0.0.1", server.server_address[1]))
+        finally:
+            probe.close()
+        self.assertIsNone(server.reminder, "超时后不得启动提醒线程")
+        release.set()
+        self.assertTrue(closed.wait(5), "迟到初始化必须归还本次 Memory")
+        self.assertFalse(any(t.name == "pai-reminders" for t in threading.enumerate() if t is not getattr(self.httpd.reminder, "thread", None)),
+                         "迟到线程不得启动提醒")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
