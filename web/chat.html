@@ -2383,15 +2383,18 @@
     if (!spec || !spec.includes(':')) return;
     const [provider, ...rest] = spec.split(':');
     try {
-      const r = await fetch('/api/model', {method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({provider, model: rest.join(':')})});
-      const d = await r.json();
-      if (!r.ok || !d.ok) throw new Error(d.error || '切换失败');
-      localStorage.setItem(MODEL_KEY, spec);
-      $('#globalModelMsg').textContent = '已切换：' + d.provider;
-      // 全局模型同样写同一份已确认状态，使顶栏/选择器不落后。
-      modelModeEpoch += 1;
-      modelModeConfirm(spec, d.provider || spec.split(':')[1] || spec);
+      await modelWriteSerialized(async () => {
+        const r = await fetch('/api/model', {method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({provider, model: rest.join(':')})});
+        let d = {};
+        try { d = await r.json(); } catch (e) {}
+        if (!r.ok || !d || d.ok === false) throw new Error((d && d.error) || '切换失败');
+        localStorage.setItem(MODEL_KEY, spec);
+        $('#globalModelMsg').textContent = '已切换：' + (d.provider || provider);
+        // 全局模型与模式/自定义共用同一份已确认状态与串行写入口。
+        modelModeEpoch += 1;
+        modelModeConfirm(spec, d.provider || spec.split(':')[1] || spec);
+      });
     } catch (e) { $('#globalModelMsg').textContent = '失败：' + e.message; }
   }
   async function modelRoute() {
@@ -3788,6 +3791,36 @@
     ['low', '免费本地'], ['balanced', '本地增强'],
     ['hybrid', '混合 · 本地优先/API兜底'], ['cloud', 'API 模式']
   ];
+  const MODEL_MODES = new Set(SCENARIOS.map(x => x[0]));
+  let modelWriteChain = Promise.resolve();
+  function modelWriteSerialized(task) {
+    // 顶栏模式/自定义模型/全局模型共用同一写入口；同一时刻最多一个写请求在途。
+    const run = modelWriteChain.then(task, task);
+    modelWriteChain = run.catch(() => {});
+    return run;
+  }
+  async function modelModeReadAuthority() {
+    const [r, c, cur] = await Promise.all([
+      fetch('/api/settings/model_mode'),
+      fetch('/api/custom_models'),
+      fetch('/api/settings/custom_model')
+    ]);
+    if (!r || !r.ok) throw new Error('model_mode HTTP ' + (r && r.status));
+    const d = await r.json();
+    // 端点契约：必须有受支持的 mode；缺失/错误/不可解析不得兜底成 balanced。
+    if (!d || typeof d !== 'object' || !MODEL_MODES.has(String(d.mode || ''))) {
+      throw new Error('model_mode invalid contract');
+    }
+    let cd = {items: []};
+    try {
+      if (c && c.ok) { const cj = await c.json(); if (cj && Array.isArray(cj.items)) cd = cj; }
+    } catch (e) {}
+    let cu = {};
+    try {
+      if (cur && cur.ok) { const uj = await cur.json(); if (uj && typeof uj === 'object') cu = uj; }
+    } catch (e) {}
+    return {d, cd, cu};
+  }
   let modelModeEpoch = 0;
   let modelModeConfirmed = null;
   let modelModeWriting = false;
@@ -3818,14 +3851,9 @@
   async function modelModeReadBack() {
     const epoch = ++modelModeEpoch;
     try {
-      const [r, c, cur] = await Promise.all([
-        fetch('/api/settings/model_mode'),
-        fetch('/api/custom_models'),
-        fetch('/api/settings/custom_model')
-      ]);
-      const d = await r.json(), cd = await c.json(), cu = await cur.json();
+      const {d, cd, cu} = await modelModeReadAuthority();
       if (epoch !== modelModeEpoch) return false;
-      const value = cu.name ? 'custom:' + cu.name : (d.mode || 'balanced');
+      const value = cu.name ? 'custom:' + cu.name : d.mode;
       // 读回只相信当前返回；旧请求已被 epoch 作废。
       for (const m of (cd.items || [])) {
         const key = 'custom:' + m.name;
@@ -3861,16 +3889,19 @@
       modelMeta.textContent = (prev.label || modelModeLabel(prev.value)) + '（切换中…）';
     }
     try {
-      const rr = await fetch(value.startsWith('custom:') ? '/api/settings/custom_model' : '/api/settings/model_mode', {
-        method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify(value.startsWith('custom:') ? {name: value.slice(7)} : {mode: value})
+      await modelWriteSerialized(async () => {
+        const rr = await fetch(value.startsWith('custom:') ? '/api/settings/custom_model' : '/api/settings/model_mode', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(value.startsWith('custom:') ? {name: value.slice(7)} : {mode: value})
+        });
+        let dd = {};
+        try { dd = await rr.json(); } catch (e) {}
+        if (epoch !== modelModeEpoch) return;
+        if (!rr.ok || dd.ok === false) throw new Error(dd.error || '失败');
+        modelModeConfirm(value, modelModeLabel(value));
+        $('#modelMenu').classList.remove('show');
+        toast('已切换');
       });
-      const dd = await rr.json();
-      if (epoch !== modelModeEpoch) return;
-      if (!rr.ok) throw new Error(dd.error || '失败');
-      modelModeConfirm(value, modelModeLabel(value));
-      $('#modelMenu').classList.remove('show');
-      toast('已切换');
     } catch (e) {
       if (epoch !== modelModeEpoch) return;
       toast('切换失败：' + e.message);
@@ -3892,12 +3923,7 @@
   async function loadScenarios() {
     const epoch = ++modelModeEpoch;
     try {
-      const [r, c, cur] = await Promise.all([
-        fetch('/api/settings/model_mode'),
-        fetch('/api/custom_models'),
-        fetch('/api/settings/custom_model')
-      ]);
-      const d = await r.json(), cd = await c.json(), cu = await cur.json();
+      const {d, cd, cu} = await modelModeReadAuthority();
       // 初始读取也可能晚到；用户切换后不得用旧读取覆盖新确认。
       if (epoch !== modelModeEpoch) return;
       modelSelect.innerHTML = '';
@@ -3911,7 +3937,7 @@
         op.textContent = '模型 · ' + (m.label || m.name);
         modelSelect.appendChild(op);
       }
-      const value = cu.name ? 'custom:' + cu.name : (d.mode || 'balanced');
+      const value = cu.name ? 'custom:' + cu.name : d.mode;
       modelModeConfirm(value, modelModeLabel(value));
       modelSelect.onchange = () => {
         const v = modelSelect.value;
