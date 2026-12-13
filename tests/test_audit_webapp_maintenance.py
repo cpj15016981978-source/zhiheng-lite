@@ -101,9 +101,18 @@ class MaintenanceLifecycleTest(unittest.TestCase):
                 active = next(t for t in self.workers() if t.name == "pai-memory")
                 with self.assertRaisesRegex(RuntimeError, "maintenance"):
                     srv.shutdown(timeout=0.02)
+                self.assertEqual(srv.socket.fileno(), -1)
+                # Some managed runners acknowledge TCP then reset the first read.
+                # The closed server must not return even an HTTP status line.
                 with socket.socket() as probe:
                     probe.settimeout(1)
-                    self.assertNotEqual(probe.connect_ex(("127.0.0.1", port)), 0)
+                    try:
+                        connected = probe.connect_ex(("127.0.0.1", port)) == 0
+                        if connected:
+                            probe.sendall(b"GET /api/health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
+                            self.assertEqual(probe.recv(128), b"")
+                    except (ConnectionRefusedError, ConnectionResetError, BrokenPipeError):
+                        pass
             finally:
                 release.set()
                 if active is not None:
