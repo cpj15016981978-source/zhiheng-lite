@@ -158,6 +158,16 @@ global.setTimeout = () => 0;
         self.assertFalse(result["hasC"])
         self.assertEqual(result["active"], "C")
 
+    def test_task_rail_items_are_keyboard_accessible_native_buttons(self):
+        self.assertIn('<button type="button" class="task-item', self.text)
+        self.assertNotIn('<div class="task-item', self.text)
+        self.assertIn("focusWasInRail", self.text)
+        self.assertIn("if (collapsed && focusWasInRail && b)", self.text)
+        self.assertIn("b.focus();", self.text)
+        self.assertIn(".task-item:focus-visible", self.text)
+        # 原生 button 由浏览器处理 Enter/Space，不能再有重复 keydown 触发。
+        self.assertNotIn("task-item\" +", self.text)
+
 
 if __name__ == "__main__":
     unittest.main()

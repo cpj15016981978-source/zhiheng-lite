@@ -138,8 +138,9 @@
   .task-rail-head button, .task-rail-actions button { border: 1px solid var(--line); background: transparent; color: var(--muted); border-radius: 7px; padding: 4px 8px; cursor: pointer; font-size: 11px; }
   .task-rail-head button:hover, .task-rail-actions button:hover { border-color: var(--accent2); color: var(--accent); }
   .task-rail-list { overflow: auto; max-height: 38%; padding: 8px; border-bottom: 1px solid var(--line); }
-  .task-item { padding: 7px 8px; border-radius: 7px; cursor: pointer; font-size: 12px; color: var(--muted); border: 1px solid transparent; }
+  .task-item { display: block; width: 100%; box-sizing: border-box; padding: 7px 8px; border-radius: 7px; cursor: pointer; font: inherit; font-size: 12px; color: var(--muted); border: 1px solid transparent; background: transparent; text-align: left; }
   .task-item:hover, .task-item.active { color: var(--text); background: var(--panel); border-color: var(--line); }
+  .task-item:focus-visible { outline: 2px solid var(--accent2); outline-offset: 1px; }
   .task-item b { display: block; color: var(--text); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .task-item small { font-size: 10px; }
   .task-detail { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px; }
@@ -2912,10 +2913,17 @@
   function setTaskRailCollapsed(collapsed) {
     const app = document.querySelector('.app');
     const was = app.classList.contains('task-collapsed');
+    const rail = $('#taskRail');
+    const active = document.activeElement;
+    const focusWasInRail = !!(active && rail && rail.contains(active));
     app.classList.toggle('task-collapsed', !!collapsed);
     const b = $('#taskRailToggle');
     if (b) b.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
     if (collapsed && !was) invalidateTaskRailForCollapse();
+    // 从栏内键盘收起后，焦点回到仍可见的「任务」按钮；打开不抢输入焦点。
+    if (collapsed && focusWasInRail && b) {
+      try { b.focus(); } catch (e) {}
+    }
     if (!collapsed && was) loadTaskRail();
   }
 
@@ -2967,11 +2975,12 @@
         return;
       }
       $('#taskRailList').innerHTML = items.map(x =>
-        '<div class="task-item' + (String(x.id) === String(taskRailSelected) ? ' active' : '') +
+        '<button type="button" class="task-item' +
+        (String(x.id) === String(taskRailSelected) ? ' active' : '') +
         '" data-task-rail="' + escapeHtml(x.id) + '">' +
         '<b>' + escapeHtml(x.title || '未命名任务') + '</b>' +
         '<small>' + escapeHtml(x.status || '') + ' · ' +
-        escapeHtml(x.action_type || 'noop') + ' · ' + escapeHtml(x.id) + '</small></div>'
+        escapeHtml(x.action_type || 'noop') + ' · ' + escapeHtml(x.id) + '</small></button>'
       ).join('');
       $('#taskRailList').querySelectorAll('[data-task-rail]').forEach(el => {
         el.onclick = () => selectTaskRail(el.dataset.taskRail);
