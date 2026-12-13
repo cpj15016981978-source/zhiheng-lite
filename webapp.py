@@ -549,6 +549,51 @@ class _ReminderRuntime:
         self.stopped = True
 
 
+class _MaintenanceShutdownError(RuntimeError):
+    pass
+
+
+class _MaintenanceRuntime:
+    """One server owns both timers; memory is leased only during a pass."""
+    def __init__(self, memory, profile):
+        self.memory = memory
+        self.stop_event = threading.Event()
+        self._lock = threading.Lock()
+        self._threads = {
+            "proactive": threading.Thread(
+                target=PA.run_background, args=(self.stop_event, 300, profile),
+                daemon=True, name="pai-proactive"),
+            "memory_loop": threading.Thread(
+                target=self._run_memory, daemon=True, name="pai-memory"),
+        }
+
+    def start(self, name):
+        with self._lock:
+            if not self.stop_event.is_set():
+                self._threads[name].start()
+
+    def _run_memory(self):
+        while not self.stop_event.is_set():
+            try:
+                with self.memory.lease():
+                    if not self.stop_event.is_set():
+                        self.memory.dedupe()
+            except Exception:
+                pass
+            if self.stop_event.wait(3600):
+                break
+
+    def signal(self):
+        with self._lock:
+            self.stop_event.set()
+
+    def join_until(self, deadline):
+        for thread in self._threads.values():
+            if thread.is_alive() and thread is not threading.current_thread():
+                thread.join(max(0, deadline - time.monotonic()))
+        return [thread.name for thread in self._threads.values() if thread.is_alive()]
+
+
 class _LifecycleHTTPServer(ThreadingHTTPServer):
     """HTTP server 与提醒执行器同生共死；先保证停听，再报告提醒超时。"""
     reminder = None
@@ -559,6 +604,9 @@ class _LifecycleHTTPServer(ThreadingHTTPServer):
         self._deferred_core = None
         self._core_closed = False
         self._reminder_exited = False
+        self._maintenance_lock = threading.Lock()
+        self._maintenance_runtime = None
+        self._maintenance_closing = False
         super().__init__(*args, **kwargs)
 
     def attach_reminder(self, runtime):
@@ -570,6 +618,34 @@ class _LifecycleHTTPServer(ThreadingHTTPServer):
             self._reminder_timed_out = False
         self.reminder = runtime
         runtime.on_exit = self.close_deferred_core
+
+    def attach_maintenance(self, runtime):
+        with self._maintenance_lock:
+            self._maintenance_runtime = runtime
+            if self._maintenance_closing:
+                runtime.signal()
+
+    def signal_maintenance(self):
+        with self._maintenance_lock:
+            self._maintenance_closing = True
+            runtime = self._maintenance_runtime
+            if runtime is not None:
+                runtime.signal()
+            return runtime
+
+    def _finish_workers(self, timeout, listener_error):
+        deadline = time.monotonic() + max(0, timeout)
+        ok = self._stop_reminder(timeout)
+        runtime = self.signal_maintenance()
+        live = runtime.join_until(deadline) if runtime is not None else []
+        if listener_error is not None:
+            raise listener_error
+        if not ok:
+            raise RuntimeError("reminder thread still alive after %.3fs; HTTP listener closed" % timeout)
+        if live:
+            raise _MaintenanceShutdownError(
+                "maintenance threads still alive after %.3fs: %s; HTTP listener closed"
+                % (timeout, ", ".join(live)))
 
     def _stop_reminder(self, timeout=30):
         if self.reminder is None or self.reminder.stopped:
@@ -617,7 +693,8 @@ class _LifecycleHTTPServer(ThreadingHTTPServer):
         super().server_close()
 
     def shutdown(self, timeout=30):
-        # 先停接单/撤 listener，再等待提醒；等待期间不得再接受新请求。
+        # Signal non-blocking; do not wait on a worker until the listener is closed.
+        self.signal_maintenance()
         listener_error = None
         try:
             super().shutdown()
@@ -627,24 +704,17 @@ class _LifecycleHTTPServer(ThreadingHTTPServer):
             super().server_close()
         except Exception as exc:
             listener_error = listener_error or exc
-        ok = self._stop_reminder(timeout)
-        if listener_error is not None:
-            raise listener_error
-        if not ok:
-            raise RuntimeError("reminder thread still alive after %.3fs; HTTP listener closed" % timeout)
+        self._finish_workers(timeout, listener_error)
 
     def server_close(self, timeout=30):
-        # 直接入口同样先撤 listener，再处理提醒；监听错误不吞。
+        # 直接入口同样先撤 listener，再等待本实例后台工作。
+        self.signal_maintenance()
         listener_error = None
         try:
             super().server_close()
         except Exception as exc:
             listener_error = exc
-        ok = self._stop_reminder(timeout)
-        if listener_error is not None:
-            raise listener_error
-        if not ok:
-            raise RuntimeError("reminder thread still alive after %.3fs; HTTP listener closed" % timeout)
+        self._finish_workers(timeout, listener_error)
 _collab_store = None
 
 
@@ -3254,6 +3324,7 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
     serving = threading.Event()
     cancel = threading.Event()
     failed = []
+    startup_memory = []
     path = str(db_path or DB)
 
     state_lock = threading.Lock()
@@ -3282,6 +3353,7 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
                 return
             mem, orch, tasks, skills, convs = (local_mem, local_orch, local_tasks,
                                                local_skills, local_convs)
+            startup_memory.append(local_mem)
             ready.set()
         if cancel.is_set():
             _close_core_resources(local_mem, local_tasks, local_convs)
@@ -3294,6 +3366,7 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
             # 这是关停路径，不改变启动失败的原异常。
             pass
         finally:
+            httpd.signal_maintenance()
             # 服务线程先归还它自己的隐式连接；迟到/超时的 core 交接
             # 才不会再跨线程持有这条连接。
             if local_mem is not None:
@@ -3333,22 +3406,14 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
     try:
         _startup_step("jobs", lambda: JW.start_background(interval=60, dry_run=False))
         _startup_step("audit_projection", JR.start_audit_projection)
-        reminder = _ReminderRuntime(mem)
+        own_memory = startup_memory[0]
+        reminder = _ReminderRuntime(own_memory)
         httpd.attach_reminder(reminder)
         reminder.start()
-        _startup_step("proactive", lambda: threading.Thread(
-            target=PA.run_background, args=(None, 300, PF.current()), daemon=True,
-            name="pai-proactive").start())
-        def _memory_loop():
-            import time
-            while True:
-                try:
-                    mem.dedupe()
-                except Exception:
-                    pass
-                time.sleep(3600)
-        _startup_step("memory_loop", lambda: threading.Thread(
-            target=_memory_loop, daemon=True, name="pai-memory").start())
+        maintenance = _MaintenanceRuntime(own_memory, PF.current())
+        httpd.attach_maintenance(maintenance)
+        _startup_step("proactive", lambda: maintenance.start("proactive"))
+        _startup_step("memory_loop", lambda: maintenance.start("memory_loop"))
     except Exception:
         # 只回收本次启动已取得的 HTTP/提醒资源，异常原样抛回。
         _rollback_start(httpd, thread, serving, reminder)
@@ -3401,6 +3466,9 @@ def stop(httpd, thread=None):
     ok = True
     try:
         httpd.shutdown()
+    except _MaintenanceShutdownError as exc:
+        ok = False
+        STARTUP_REPORT["maintenance_shutdown"] = {"ok": False, "error": str(exc)}
     except RuntimeError as exc:
         ok = False
         STARTUP_REPORT["reminder_shutdown"] = {"ok": False, "error": str(exc)}
