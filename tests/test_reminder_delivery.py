@@ -500,7 +500,9 @@ class MigrationRaceTest(_ReminderCase):
 
 class LegacyConfigTest(_ReminderCase):
     def _old_db(self):
-        db = U.DB
+        # 独立的旧库文件：避免其他后台/测试线程先在 tasks.db 建出新表。
+        db = pathlib.Path(self.root) / "legacy_tasks.db"
+        U.DB = db
         with sqlite3.connect(db) as c:
             c.execute("""CREATE TABLE reminders(
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
