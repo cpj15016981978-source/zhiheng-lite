@@ -2382,20 +2382,29 @@
     const spec = $('#globalModelSelect').value || '';
     if (!spec || !spec.includes(':')) return;
     const [provider, ...rest] = spec.split(':');
-    try {
-      await modelWriteSerialized(async () => {
+    const result = await enqueueModelJob(async () => {
+      const epoch = ++modelModeEpoch;
+      try {
         const r = await fetch('/api/model', {method:'POST', headers:{'Content-Type':'application/json'},
           body: JSON.stringify({provider, model: rest.join(':')})});
         let d = {};
-        try { d = await r.json(); } catch (e) {}
+        try { d = await r.json(); } catch (e) { throw new Error('响应不是 JSON'); }
         if (!r.ok || !d || d.ok === false) throw new Error((d && d.error) || '切换失败');
+        // /api/model 契约：provider/model 必须存在；不能拿模式设置互猜。
+        if (typeof d.provider !== 'string' || !d.provider || typeof d.model !== 'string') {
+          throw new Error('/api/model 缺 provider/model');
+        }
         localStorage.setItem(MODEL_KEY, spec);
-        $('#globalModelMsg').textContent = '已切换：' + (d.provider || provider);
-        // 全局模型与模式/自定义共用同一份已确认状态与串行写入口。
-        modelModeEpoch += 1;
-        modelModeConfirm(spec, d.provider || spec.split(':')[1] || spec);
-      });
-    } catch (e) { $('#globalModelMsg').textContent = '失败：' + e.message; }
+        $('#globalModelMsg').textContent = '已切换：' + d.provider;
+        // 全局模型与模式/自定义共用同一份已确认状态与同一队列。
+        modelModeConfirm(provider + ':' + d.model, d.provider || spec.split(':')[1] || spec);
+        return {ok: true};
+      } catch (e) {
+        if (epoch === modelModeEpoch) modelModeUnverified();
+        return {ok: false, error: e.message};
+      }
+    });
+    if (!result.ok) $('#globalModelMsg').textContent = '失败：' + result.error;
   }
   async function modelRoute() {
     try {
@@ -3792,40 +3801,29 @@
     ['hybrid', '混合 · 本地优先/API兜底'], ['cloud', 'API 模式']
   ];
   const MODEL_MODES = new Set(SCENARIOS.map(x => x[0]));
-  let modelWriteChain = Promise.resolve();
-  function modelWriteSerialized(task) {
-    // 顶栏模式/自定义模型/全局模型共用同一写入口；同一时刻最多一个写请求在途。
-    const run = modelWriteChain.then(task, task);
-    modelWriteChain = run.catch(() => {});
-    return run;
-  }
-  async function modelModeReadAuthority() {
-    const [r, c, cur] = await Promise.all([
-      fetch('/api/settings/model_mode'),
-      fetch('/api/custom_models'),
-      fetch('/api/settings/custom_model')
-    ]);
-    if (!r || !r.ok) throw new Error('model_mode HTTP ' + (r && r.status));
-    const d = await r.json();
-    // 端点契约：必须有受支持的 mode；缺失/错误/不可解析不得兜底成 balanced。
-    if (!d || typeof d !== 'object' || !MODEL_MODES.has(String(d.mode || ''))) {
-      throw new Error('model_mode invalid contract');
-    }
-    let cd = {items: []};
-    try {
-      if (c && c.ok) { const cj = await c.json(); if (cj && Array.isArray(cj.items)) cd = cj; }
-    } catch (e) {}
-    let cu = {};
-    try {
-      if (cur && cur.ok) { const uj = await cur.json(); if (uj && typeof uj === 'object') cu = uj; }
-    } catch (e) {}
-    return {d, cd, cu};
-  }
   let modelModeEpoch = 0;
   let modelModeConfirmed = null;
-  let modelModeWriting = false;
-  let modelModeQueued = null;
+  let modelJobQueue = [];
+  let modelJobRunning = false;
+  let modelUiPending = 0;
 
+  function enqueueModelJob(task) {
+    // 同一队列覆盖顶栏预设/自定义/全局模型；每个作业取得执行权后才建立代次。
+    return new Promise((resolve, reject) => {
+      modelJobQueue.push({task, resolve, reject});
+      drainModelJobs();
+    });
+  }
+  async function drainModelJobs() {
+    if (modelJobRunning) return;
+    modelJobRunning = true;
+    while (modelJobQueue.length) {
+      const item = modelJobQueue.shift();
+      try { item.resolve(await item.task()); }
+      catch (e) { item.reject(e); }  // 单个失败不堵队列
+    }
+    modelJobRunning = false;
+  }
   function modelModeLabel(value) {
     const opt = Array.from(modelSelect.options).find(o => o.value === value);
     return opt ? opt.textContent : String(value || '');
@@ -3833,7 +3831,6 @@
   function modelModeRenderConfirmed() {
     if (!modelModeConfirmed) return;
     const label = modelModeConfirmed.label || modelModeLabel(modelModeConfirmed.value);
-    // 顶栏/选择器只显示后端已确认状态；控件值不冒充已生效。
     if (Array.from(modelSelect.options).some(o => o.value === modelModeConfirmed.value)) {
       modelSelect.value = modelModeConfirmed.value;
     }
@@ -3848,13 +3845,34 @@
     modelMeta.textContent = '模型未验证';
     modePill.textContent = '月白 · 模型未验证';
   }
-  async function modelModeReadBack() {
-    const epoch = ++modelModeEpoch;
+  async function modelModeReadAuthority() {
+    const [r, c, cur] = await Promise.all([
+      fetch('/api/settings/model_mode'),
+      fetch('/api/custom_models'),
+      fetch('/api/settings/custom_model')
+    ]);
+    if (!r || !r.ok) throw new Error('model_mode HTTP ' + (r && r.status));
+    const d = await r.json();
+    if (!d || typeof d !== 'object' || !MODEL_MODES.has(String(d.mode || ''))) {
+      throw new Error('model_mode invalid contract');
+    }
+    let cd = {items: []};
+    try {
+      if (c && c.ok) { const cj = await c.json(); if (cj && Array.isArray(cj.items)) cd = cj; }
+    } catch (e) {}
+    if (!cur || !cur.ok) throw new Error('custom_model HTTP ' + (cur && cur.status));
+    let cu;
+    try { cu = await cur.json(); } catch (e) { throw new Error('custom_model invalid JSON'); }
+    if (!cu || typeof cu !== 'object' || typeof cu.name !== 'string') {
+      throw new Error('custom_model invalid contract');
+    }
+    return {d, cd, cu};
+  }
+  async function modelModeReadBack(epoch) {
     try {
       const {d, cd, cu} = await modelModeReadAuthority();
       if (epoch !== modelModeEpoch) return false;
-      const value = cu.name ? 'custom:' + cu.name : d.mode;
-      // 读回只相信当前返回；旧请求已被 epoch 作废。
+      const value = (cu && typeof cu.name === 'string' && cu.name) ? 'custom:' + cu.name : d.mode;
       for (const m of (cd.items || [])) {
         const key = 'custom:' + m.name;
         if (!Array.from(modelSelect.options).some(o => o.value === key)) {
@@ -3870,53 +3888,55 @@
       return false;
     }
   }
-  async function modelModeSwitch(value) {
-    if (modelModeWriting) {
-      // 保留最新选择；同一时刻只允许一个写请求。
-      modelModeQueued = value;
-      return;
-    }
-    modelModeWriting = true;
-    modelModeQueued = null;
+  async function modelModeWriteSelected(value) {
     const epoch = ++modelModeEpoch;
+    const custom = value.startsWith('custom:');
+    try {
+      const rr = await fetch(custom ? '/api/settings/custom_model' : '/api/settings/model_mode', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(custom ? {name: value.slice(7)} : {mode: value})
+      });
+      let dd = {};
+      try { dd = await rr.json(); } catch (e) { throw new Error('响应不是 JSON'); }
+      if (!rr.ok || !dd || dd.ok === false) throw new Error((dd && dd.error) || '失败');
+      if (custom) {
+        if (!dd || typeof dd.name !== 'string') throw new Error('custom_model 缺 name');
+        modelModeConfirm('custom:' + dd.name, null);
+      } else {
+        if (!MODEL_MODES.has(String(dd.mode || ''))) throw new Error('model_mode 缺 mode');
+        modelModeConfirm(dd.mode, null);
+      }
+      $('#modelMenu').classList.remove('show');
+      return {ok: true};
+    } catch (e) {
+      // 成功包不足/坏 JSON/拒绝/超时：同一作业内读回，不能确认未证状态。
+      const read = await modelModeReadBack(epoch);
+      return {ok: false, error: e.message, readback: read};
+    }
+  }
+  async function modelModeSwitch(value) {
+    if (!value) return;
     const prev = modelModeConfirmed;
+    modelUiPending += 1;
     modelSelect.disabled = true;
     if (prev) {
-      // 控件先回到已确认值，等待期间不展示未确认选择。
       if (Array.from(modelSelect.options).some(o => o.value === prev.value)) {
         modelSelect.value = prev.value;
       }
       modelMeta.textContent = (prev.label || modelModeLabel(prev.value)) + '（切换中…）';
     }
     try {
-      await modelWriteSerialized(async () => {
-        const rr = await fetch(value.startsWith('custom:') ? '/api/settings/custom_model' : '/api/settings/model_mode', {
-          method: 'POST', headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify(value.startsWith('custom:') ? {name: value.slice(7)} : {mode: value})
-        });
-        let dd = {};
-        try { dd = await rr.json(); } catch (e) {}
-        if (epoch !== modelModeEpoch) return;
-        if (!rr.ok || dd.ok === false) throw new Error(dd.error || '失败');
-        modelModeConfirm(value, modelModeLabel(value));
-        $('#modelMenu').classList.remove('show');
+      const result = await enqueueModelJob(() => modelModeWriteSelected(value));
+      if (result && result.ok) {
         toast('已切换');
-      });
-    } catch (e) {
-      if (epoch !== modelModeEpoch) return;
-      toast('切换失败：' + e.message);
-      // 明确失败/超时/回包不明：先读回权威状态；读不到就标未验证，不静默重发。
-      await modelModeReadBack();
+      } else {
+        toast('切换失败：' + ((result && result.error) || '未确认'));
+      }
     } finally {
-      // 读回可能已递增 epoch；锁仍必须由本次写请求释放。
-      if (modelModeWriting) {
-        modelModeWriting = false;
+      modelUiPending -= 1;
+      if (modelUiPending <= 0) {
+        modelUiPending = 0;
         modelSelect.disabled = false;
-        const queued = modelModeQueued;
-        modelModeQueued = null;
-        if (queued && queued !== (modelModeConfirmed && modelModeConfirmed.value)) {
-          modelModeSwitch(queued);
-        }
       }
     }
   }
@@ -3924,7 +3944,6 @@
     const epoch = ++modelModeEpoch;
     try {
       const {d, cd, cu} = await modelModeReadAuthority();
-      // 初始读取也可能晚到；用户切换后不得用旧读取覆盖新确认。
       if (epoch !== modelModeEpoch) return;
       modelSelect.innerHTML = '';
       for (const [key, label] of SCENARIOS) {
@@ -3937,12 +3956,9 @@
         op.textContent = '模型 · ' + (m.label || m.name);
         modelSelect.appendChild(op);
       }
-      const value = cu.name ? 'custom:' + cu.name : d.mode;
+      const value = (cu && typeof cu.name === 'string' && cu.name) ? 'custom:' + cu.name : d.mode;
       modelModeConfirm(value, modelModeLabel(value));
-      modelSelect.onchange = () => {
-        const v = modelSelect.value;
-        modelModeSwitch(v);
-      };
+      modelSelect.onchange = () => { modelModeSwitch(modelSelect.value); };
     } catch (e) {
       if (epoch === modelModeEpoch) {
         modelModeUnverified();
