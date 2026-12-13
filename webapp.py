@@ -3294,6 +3294,13 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
             # 这是关停路径，不改变启动失败的原异常。
             pass
         finally:
+            # 服务线程先归还它自己的隐式连接；迟到/超时的 core 交接
+            # 才不会再跨线程持有这条连接。
+            if local_mem is not None:
+                try:
+                    local_mem.release_thread()
+                except Exception:
+                    pass
             try:
                 httpd.close_listener_only()
             except Exception:

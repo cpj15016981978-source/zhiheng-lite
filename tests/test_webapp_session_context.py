@@ -21,6 +21,7 @@ import json
 import os
 import pathlib
 import shutil
+import sqlite3
 import socket
 import sys
 import tempfile
@@ -822,6 +823,85 @@ class WebappSessionPathsTest(unittest.TestCase):
         srv2.defer_core((r2, None, None))
         srv2.close_deferred_core()
         self.assertEqual(r2.closes, 1, "只能关闭一次")
+
+class SqliteOwnerCleanupTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.httpd = None
+
+    def tearDown(self):
+        if self.httpd is not None:
+            try:
+                webapp.stop(self.httpd, getattr(self.httpd, "_test_thread", None))
+            except Exception:
+                pass
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _start_capture(self):
+        records = []
+        orig = webapp.Memory._open_conn
+        def wrapped(mem_self, *a, **k):
+            conn = orig(mem_self, *a, **k)
+            records.append((threading.current_thread().name, conn))
+            return conn
+        with mock.patch.object(webapp.Memory, "_open_conn", wrapped):
+            httpd, thread = webapp.start(
+                port=0, db_path=str(pathlib.Path(self.tmp) / "owner.db"),
+                quiet=True)
+        self.httpd = httpd
+        httpd._test_thread = thread
+        server_conns = [c for n, c in records if n == "pai-webapp"]
+        self.assertTrue(server_conns, "必须抓到服务线程创建的 SQLite 连接")
+        return httpd, thread, records, server_conns[0]
+
+    def _assert_closed(self, conn):
+        with self.assertRaises(sqlite3.ProgrammingError):
+            conn.execute("SELECT 1")
+        self.assertNotIn(conn, webapp.mem._conns,
+                         "关闭后所有者登记必须移除")
+
+    def test_normal_stop_closes_server_thread_connection(self):
+        httpd, thread, _records, server_conn = self._start_capture()
+        webapp.stop(httpd, thread)
+        self._assert_closed(server_conn)
+
+    def test_timeout_then_release_closes_owner_and_reminder_connections(self):
+        httpd, thread, records, server_conn = self._start_capture()
+        old = httpd.reminder
+        old.stop_and_join(5)
+        entered = threading.Event(); release = threading.Event()
+        self.addCleanup(release.set)
+        def fake_loop(mem_obj, stop=None):
+            mem_obj.conn.execute("SELECT 1").fetchone()
+            entered.set()
+            release.wait(5)
+        rrec = []
+        orig = webapp.Memory._open_conn
+        def wrapped(mem_self, *a, **k):
+            conn = orig(mem_self, *a, **k)
+            rrec.append((threading.current_thread().name, conn))
+            return conn
+        with mock.patch.object(webapp.UNI, "run_reminder_loop", side_effect=fake_loop), \
+             mock.patch.object(webapp.Memory, "_open_conn", wrapped):
+            rt = webapp._ReminderRuntime(webapp.mem)
+            httpd.attach_reminder(rt)
+            rt.start()
+            self.assertTrue(entered.wait(5))
+            with self.assertRaises(RuntimeError):
+                httpd.shutdown(timeout=0.05)
+            thread.join(5)
+            self.assertFalse(thread.is_alive(), "服务线程应退出")
+        self._assert_closed(server_conn)
+        self.assertTrue(rt.thread.is_alive())
+        reminder_conns = [c for n, c in rrec if n == "pai-reminders"]
+        self.assertTrue(reminder_conns)
+        reminder_conn = reminder_conns[-1]
+        release.set(); rt.thread.join(5)
+        self.assertFalse(rt.thread.is_alive())
+        self._assert_closed(reminder_conn)
+        # 重复清理不二次关同一连接、也不卡在同一等待
+        httpd.server_close(timeout=0.05)
+        self._assert_closed(server_conn)
 
 
 if __name__ == "__main__":
