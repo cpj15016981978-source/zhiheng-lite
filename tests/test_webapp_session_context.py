@@ -21,6 +21,7 @@ import json
 import os
 import pathlib
 import shutil
+import socket
 import sys
 import tempfile
 import threading
@@ -590,8 +591,7 @@ class WebappSessionPathsTest(unittest.TestCase):
         webapp.stop(self.httpd, self.thread)  # 重复 stop 安全
 
     def test_webapp_restart_does_not_leave_old_reminder_thread(self):
-        old = self._find_reminder_thread()
-        self.assertIsNotNone(old)
+        old = self.httpd.reminder.thread
         webapp.stop(self.httpd, self.thread)
         self.assertFalse(old.is_alive())
         # 在同一测试进程内再启动一次；必须得到新线程，旧线程不复活
@@ -605,8 +605,7 @@ class WebappSessionPathsTest(unittest.TestCase):
         self.assertFalse(new.is_alive())
 
     def test_raw_httpd_shutdown_joins_reminder(self):
-        reminder = self._find_reminder_thread()
-        self.assertIsNotNone(reminder)
+        reminder = self.httpd.reminder.thread
         # 模拟 tests/test_continuity_recall_equivalence.py 的原始 teardown
         self.httpd.shutdown()
         self.httpd.server_close()
@@ -617,6 +616,53 @@ class WebappSessionPathsTest(unittest.TestCase):
         next_db = pathlib.Path(self.tmp) / "next_tasks.db"
         webapp.UNI.DB = next_db
         self.assertFalse(next_db.exists(), "提醒线程已退出后不得再建新任务库")
+
+    def test_start_failure_rolls_back_listener_and_reminder(self):
+        holder = {}
+        base = webapp._LifecycleHTTPServer
+        class RecordingServer(base):
+            def __init__(self, *a, **k):
+                super().__init__(*a, **k)
+                holder["server"] = self
+        with mock.patch.object(webapp, "_LifecycleHTTPServer", RecordingServer), \
+             mock.patch.object(webapp._ReminderRuntime, "start",
+                               side_effect=RuntimeError("inject-start")):
+            with self.assertRaisesRegex(RuntimeError, "inject-start"):
+                webapp.start(port=0, db_path=str(pathlib.Path(self.tmp) / "fail.db"),
+                             quiet=True)
+        server = holder["server"]
+        self.assertFalse(server.reminder.thread.is_alive(),
+                         "啟動失敗不得留下提醒線程")
+        # listener socket 必須已關閉；同 port 可再 bind
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            probe.bind(("127.0.0.1", server.server_address[1]))
+        finally:
+            probe.close()
+
+    def test_reminder_stop_timeout_observable_and_retry(self):
+        entered = threading.Event()
+        release = threading.Event()
+        class FakeMem:
+            def __init__(self):
+                self.released = threading.Event()
+            def release_thread(self):
+                self.released.set()
+        mem = FakeMem()
+        def fake_loop(mem_obj, stop=None):
+            entered.set()
+            release.wait(5)
+        with mock.patch.object(webapp.UNI, "run_reminder_loop", side_effect=fake_loop):
+            rt = webapp._ReminderRuntime(mem)
+            rt.start()
+            self.assertTrue(entered.wait(5))
+            with self.assertRaises(RuntimeError):
+                rt.stop_and_join(timeout=0.05)
+            self.assertFalse(mem.released.is_set(),
+                             "超時未停妥不得提前關 Memory")
+            release.set()
+            rt.stop_and_join(timeout=2)
+        self.assertTrue(mem.released.is_set(), "卡點解除後可正常收尾")
 
 
 if __name__ == "__main__":

@@ -3167,6 +3167,7 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
     httpd = _LifecycleHTTPServer((LOOPBACK, port), Handler)
     httpd.daemon_threads = True
     ready = threading.Event()
+    serving = threading.Event()
     failed = []
     path = str(db_path or DB)
 
@@ -3185,8 +3186,13 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
             ready.set()
             return
         ready.set()
+        serving.set()
         try:
             httpd.serve_forever()
+        except OSError:
+            # rollback/直接 server_close 时 selector 会因 socket 已关而报错；
+            # 这是关停路径，不改变启动失败的原异常。
+            pass
         finally:
             httpd.server_close()
             mem.close()
@@ -3200,25 +3206,36 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
     if not ready.wait(ready_timeout):
         raise RuntimeError("本机界面启动超时（记忆库可能被别的进程占着）")
     if failed:
+        # core 装配失败：HTTP 线程已返回，关闭监听 socket，不遗留端口。
+        try:
+            httpd.server_close()
+        except Exception:
+            pass
         raise failed[0]
-    _startup_step("jobs", lambda: JW.start_background(interval=60, dry_run=False))
-    _startup_step("audit_projection", JR.start_audit_projection)
-    reminder = _ReminderRuntime(mem)
-    httpd.attach_reminder(reminder)
-    reminder.start()
-    _startup_step("proactive", lambda: threading.Thread(
-        target=PA.run_background, args=(None, 300, PF.current()), daemon=True,
-        name="pai-proactive").start())
-    def _memory_loop():
-        import time
-        while True:
-            try:
-                mem.dedupe()
-            except Exception:
-                pass
-            time.sleep(3600)
-    _startup_step("memory_loop", lambda: threading.Thread(
-        target=_memory_loop, daemon=True, name="pai-memory").start())
+    reminder = None
+    try:
+        _startup_step("jobs", lambda: JW.start_background(interval=60, dry_run=False))
+        _startup_step("audit_projection", JR.start_audit_projection)
+        reminder = _ReminderRuntime(mem)
+        httpd.attach_reminder(reminder)
+        reminder.start()
+        _startup_step("proactive", lambda: threading.Thread(
+            target=PA.run_background, args=(None, 300, PF.current()), daemon=True,
+            name="pai-proactive").start())
+        def _memory_loop():
+            import time
+            while True:
+                try:
+                    mem.dedupe()
+                except Exception:
+                    pass
+                time.sleep(3600)
+        _startup_step("memory_loop", lambda: threading.Thread(
+            target=_memory_loop, daemon=True, name="pai-memory").start())
+    except Exception:
+        # 只回收本次启动已取得的 HTTP/提醒资源，异常原样抛回。
+        _rollback_start(httpd, thread, serving, reminder)
+        raise
     if not quiet:
         # flush：双击打开时这行"已启动"必须马上出现，否则用户以为没反应。
         # 输出被重定向时 stdout 是块缓冲，不 flush 就会一直卡在缓冲区里。
@@ -3226,6 +3243,30 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
         print(f"模型：{M10.active_provider()}   记忆库：{mem.db_path}", flush=True)
         print("只绑 127.0.0.1，别的地方打不开。Ctrl+C 退出。", flush=True)
     return httpd, thread
+
+
+def _rollback_start(httpd, thread, serving, reminder):
+    """启动中途失败：停/join 本实例提醒与 HTTP，不碰其他实例。"""
+    try:
+        if reminder is not None:
+            if reminder.thread.is_alive():
+                reminder.stop_and_join(timeout=5)
+            else:
+                reminder.stopped = True
+        # 直接关 socket；不调用 shutdown()，避免 serve_forever 尚未进入时死锁。
+        httpd.server_close()
+        if thread.is_alive():
+            thread.join(5)
+        try:
+            httpd.server_close()
+        except Exception:
+            pass
+    except Exception:
+        # 保持原始启动异常；best-effort 关闭，不把它替换成清理异常。
+        try:
+            httpd.server_close()
+        except Exception:
+            pass
 
 
 def stop(httpd, thread=None):
