@@ -2,6 +2,7 @@
 import datetime
 import importlib.util
 import os
+import sqlite3
 from pathlib import Path
 import tempfile
 import threading
@@ -62,10 +63,18 @@ class WebReminderSchedulerOwnershipTest(unittest.TestCase):
             try:
                 self.assertTrue(scanned.wait(4))
                 self.assertEqual(seen[0]["delivered"], 1)
-                self.assertEqual([r["message"] for r in srv.reminder.mem.read_outbox()],
-                                 ["synthetic reminder"])
+                memory = srv.reminder.mem
+                # The test thread owns this read, not the Web or reminder thread.
+                # Release it before shutdown and before TemporaryDirectory cleanup.
+                with memory.lease() as lease:
+                    probe = lease.conn
+                    self.assertEqual([r["message"] for r in memory.read_outbox()],
+                                     ["synthetic reminder"])
+                with self.assertRaisesRegex(sqlite3.ProgrammingError, "closed"):
+                    probe.execute("SELECT 1")
             finally:
                 self.assertTrue(webapp.stop(srv, thread))
+            self.assertEqual(memory.active_connections, 0)
 
     def test_closed_web_server_cannot_leave_a_reminder_cron_writing_next_db(self):
         from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
