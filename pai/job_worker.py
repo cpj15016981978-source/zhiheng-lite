@@ -307,8 +307,8 @@ def run_due_reminders(mem=None, now=None):
                 pass
 
 
-def start_scheduler():
-    """APScheduler 08:00 准点；错过 2 小时内由启动补建。"""
+def start_scheduler(*, schedule_reminders=True):
+    """启动定时作业；独立模式保留提醒兜底，Web 模式由自己的线程处理。"""
     global _SCHED
     if _SCHED and getattr(_SCHED, "running", False):
         return _SCHED
@@ -325,12 +325,12 @@ def start_scheduler():
         sched.add_job(run_backup, "cron", hour=3, minute=0,
                       id="daily-backup", replace_existing=True,
                       coalesce=True, max_instances=1, misfire_grace_time=7200)
-        # 提醒后台唯一执行器是 Web 线程的 unified.run_reminder_loop（它持有正确的
-        # 收件箱 mem）。这个 cron 只是「Web 轮询没在跑」时的兜底触发器，内部同样
-        # 只走 unified 的 claim -> deliver，不会成为第二个执行器。
-        sched.add_job(run_due_reminders, "cron", minute="*",
-                      id="user-reminders", replace_existing=True,
-                      coalesce=True, max_instances=1, misfire_grace_time=120)
+        if schedule_reminders:
+            # 独立调度保留提醒兜底。Web 实例已有自带关停机制的提醒线程，
+            # 不再启动一个会在 HTTP 关闭后继续接触数据库的定时任务。
+            sched.add_job(run_due_reminders, "cron", minute="*",
+                          id="user-reminders", replace_existing=True,
+                          coalesce=True, max_instances=1, misfire_grace_time=120)
         sched.start()
         _SCHED = sched
         return sched
@@ -390,13 +390,13 @@ def run_forever(interval=60, dry_run=False):
                  interval=interval, dry_run=dry_run)
 
 
-def start_background(interval=60, dry_run=False):
+def start_background(interval=60, dry_run=False, *, schedule_reminders=True):
     global _THREAD
     if not enabled() or not JR.enabled():
         return False
     if _THREAD and _THREAD.is_alive():
         return True
-    start_scheduler()
+    start_scheduler(schedule_reminders=schedule_reminders)
     try:
         ensure_daily_job()
     except Exception:

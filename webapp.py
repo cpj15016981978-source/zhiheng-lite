@@ -3405,7 +3405,8 @@ def start(port=DEFAULT_PORT, db_path=None, quiet=False, ready_timeout=10):
         raise failed[0]
     reminder = None
     try:
-        _startup_step("jobs", lambda: JW.start_background(interval=60, dry_run=False))
+        _startup_step("jobs", lambda: JW.start_background(
+            interval=60, dry_run=False, schedule_reminders=False))
         _startup_step("audit_projection", JR.start_audit_projection)
         own_memory = startup_memory[0]
         reminder = _ReminderRuntime(own_memory)
