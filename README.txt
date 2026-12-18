@@ -21,7 +21,7 @@
   pypdf、python-docx、openpyxl、zhconv、vosk、apscheduler、qwen-agent、soundfile 等。
 - 本地模型、DeepSeek/OpenAI 兼容 API、Qwen-Agent 都是可选路径；具体以设置页为准。
 - agentd 默认不启动：审批走 ledger；需要 token 档时再单独启动 agentd。
-- 许可证：Apache License 2.0，见 LICENSE、NOTICE、THIRD_PARTY.md。
+- 许可证：PolyForm Noncommercial License 1.0.0（禁止商业使用）；旧版本仍为 Apache-2.0。见 LICENSE、LICENSE-APACHE-2.0、NOTICE、THIRD_PARTY.md。
 - 安全边界与报告方式：见 SECURITY.md。
 - 首次启动自动创建 %LOCALAPPDATA%\Zhiheng\data；程序目录不写用户数据。
 
@@ -40,6 +40,8 @@ Phase5.6 再证【它会看脸色（但只当估计）+ 两轮之间是同一个
 
 更新迭代（每轮做了什么，倒序；完整决策与理由在黑板 00_协作规程与接口契约.txt）
 ------------------------------------------------------------------------------
+    v1.2.0-dev 2026-12-02  许可证切换：自本版本起改用 PolyForm Noncommercial 1.0.0
+                           （禁止商业使用）；此前已发布的 Apache-2.0 副本仍按 Apache-2.0。
     v1.2.0-dev 2026-11-26  产品化阶段 1：审批 nonce/空 id/token 不落盘、低配资源闸、
                            分级启动、规划→执行→文件审批→自我检查、Apache-2.0、
                            ASCII 启动器、静态页面路由表、全量 1470 测 OK。

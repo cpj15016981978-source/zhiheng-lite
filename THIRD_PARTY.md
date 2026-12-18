@@ -1,8 +1,9 @@
 # Third-party components
 
-知衡 source is licensed under Apache-2.0. The following runtime dependencies
-and optional components keep their own licenses; check the upstream projects
-before redistribution.
+知衡 source is licensed under the PolyForm Noncommercial License 1.0.0
+(noncommercial). Prior versions remain Apache-2.0. The following runtime
+dependencies and optional components keep their own licenses; check the
+upstream projects before redistribution.
 
 | Component | Use | License |
 |---|---|---|
