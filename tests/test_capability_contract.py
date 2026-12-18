@@ -143,7 +143,8 @@ class TheCurrentSpinePasses(_Fixture):
 
     def test_pending_list_covers_every_other_module(self):
         files = {f for f in os.listdir(str(CC.PAI_DIR)) if f.endswith(".py")}
-        declared = set(CC.PENDING) | set(CC.scan()[0]) | set(CC.STRUCTURAL)
+        declared = (set(CC.PENDING) | set(CC.INTERNAL_ADAPTERS)
+                    | set(CC.scan()[0]) | set(CC.STRUCTURAL))
         self.assertEqual(files - declared, set(), "有模块既没登记也没进欠账名单")
 
     def test_the_five_late_registrations_state_the_truth(self):
@@ -171,6 +172,12 @@ class TheCurrentSpinePasses(_Fixture):
         self.assertEqual(set(CC.PENDING), {"orchestrator.py"},
                          "欠账名单只能减：第二批之后只剩带接缝的那一个")
         self.assertIn("串行", CC.PENDING["orchestrator.py"], "为什么还没登记，要写明归谁等")
+
+    def test_internal_adapters_are_not_pending_capabilities(self):
+        self.assertEqual(set(CC.INTERNAL_ADAPTERS),
+                         {"markitdown_adapter.py", "ocrmypdf_adapter.py"})
+        self.assertEqual(set(CC.PENDING), {"orchestrator.py"})
+        self.assertTrue(all(reason.strip() for reason in CC.INTERNAL_ADAPTERS.values()))
 
     def test_gateway_switch_name_has_exactly_one_address(self):
         """契约⑥ 同样管新登记的这一份：环境变量名在模块里只能有定义处那一个住址。"""

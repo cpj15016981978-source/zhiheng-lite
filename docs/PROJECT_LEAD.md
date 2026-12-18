@@ -59,7 +59,7 @@ Rollback: <回退方式>
 ## 当前基线
 
 ```text
-remote main / dev-1.1.0：6b76c14
+remote main / dev-1.1.0：fbbd529 (2026-11-30 audit baseline)
 tag：v1.2.0-dev.9
 CI：run 46281001423 success
 本地：1487 tests OK（125 skipped）
